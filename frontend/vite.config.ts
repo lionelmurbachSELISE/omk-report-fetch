@@ -12,10 +12,10 @@ export default defineConfig({
         target: "http://127.0.0.1:8000",
         changeOrigin: true,
         // Accounting/CSV exports fan out over many branches and pages and can
-        // run long; mirror the production nginx `proxy_read_timeout 300s` so the
-        // dev proxy doesn't drop the connection ("failed to fetch") mid-export.
-        timeout: 300000,
-        proxyTimeout: 300000,
+        // run long for large date ranges (2+ months × 5 branches = 10+ min).
+        // Production nginx proxy_read_timeout needs to match if deploying long runs.
+        timeout: 900000,
+        proxyTimeout: 900000,
       },
     },
   },

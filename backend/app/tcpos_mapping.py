@@ -126,6 +126,7 @@ _OMK_TO_NR: dict[str, str] = {
     "tee": "020-002",
     "heissi schoggi": "020-003",
     "punch alkoholfrei": "020-004",
+    "apfel punch": "020-004",
     "kaffee schnapps": "020-005",
     "schümli pflümli": "020-009",
     # ── Alkohol ───────────────────────────────────────────────────────────────

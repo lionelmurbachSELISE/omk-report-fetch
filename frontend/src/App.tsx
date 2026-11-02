@@ -46,6 +46,7 @@ const BURGERMEISTER_BRANCHES = [
   { id: "976ebb76-56be-4600-86d7-8f2fa1ce9772", name: "BM Oberdorf" },
   { id: "46cfdc64-8fb8-4c0b-ad5b-40fe5e6f0bee", name: "BM Oerlikon" },
   { id: "142f98a7-6055-4108-aba5-4c34c558fde7", name: "BM Winterthur" },
+  { id: "cc11b60f-418e-4b2e-8aae-e8f05fa5d53e", name: "BM Bern" },
 ] as const;
 
 const KITCHEN_REUNION_BRANCHES = [
@@ -83,6 +84,17 @@ const LAAX_BRANCHES = [
   { id: "4a16b0f8e78c4a59b17e21fc857180ff", name: "Restaurant Ikigai" },
   { id: "8b998652fb4c475e8b8e7795b6aac013", name: "Burgers" },
   { id: "9195daaea11f4e46b5dd73caab9ba300", name: "Camino Take Away" },
+  { id: "f30b0a0bc14047a3a727b445b796a761", name: "Berghaus Nagens" },
+  { id: "ed4cd315baa94f459fac120ec3a3556f", name: "Caffe NoName" },
+  { id: "aeee5405317f45319a0b25250f6622bf", name: "Casa Veglia" },
+  { id: "d3174f72a00e4ce794eef48b6ee9177a", name: "Elephant" },
+  { id: "42d542e7781b452996644ba06ab920ae", name: "Freeride Base" },
+  { id: "939eb35dc60d4e9da8f6131c2cee5da8", name: "Galaxy Restaurant" },
+  { id: "125a85852d2041349b384371915128a2", name: "Legna Bar" },
+  { id: "db58de2a787748139974d818f6d5cde6", name: "Satellite" },
+  { id: "d4a6467a918541069a44820c9d04e69f", name: "Tega Miez" },
+  { id: "bd0bbee5964644959667edfe051d8e33", name: "il Paun" },
+  { id: "a11c487593ba460083706d451175ece1", name: "il Pup" },
 ] as const;
 
 const PIZZA_NATION_BRANCHES = [
@@ -113,12 +125,33 @@ const URBAN_RANCH_BRANCHES = [
   { id: "4a1ded8d40ea40bdb8e901223b417739", name: "Urban Ranch" },
 ] as const;
 
+const CAMPING_BAD_RAGAZ_BRANCHES = [
+  { id: "66f554266b5d4509b6a812872a21304a", name: "Camping Bad Ragaz" },
+] as const;
+
+const MIT_UND_OHNE_BRANCHES = [
+  { id: "fe4dd6f70deb44bd8ad7faa81af4bae6", name: "Mit & Ohne - Zürich HB" },
+  { id: "2f2ebc14379b4ef8a71725fe01efc8c7", name: "Mit & Ohne - Lochergut" },
+  { id: "72162d828ea6447dab6d36ae9f4afdb0", name: "Mit & Ohne - Luzern" },
+  { id: "562d77a2f68b48e0a2b6b0bcbbc6b6a4", name: "Mit & Ohne - St. Gallen" },
+  { id: "d8b8e517c5e54d9797a8f278ae2a3d12", name: "Mit & Ohne - Winterthur" },
+] as const;
+
+const MANORA_BRANCHES = [
+  { id: "4fe989f8dd224c8da91e3105c01c711e", name: "Manora - Emmen" },
+] as const;
+
+const BABUS_BAKERY_BRANCHES = [
+  { id: "6b1b06af796446bfb2214eb3253ba07d", name: "Babus - Theaterstrasse" },
+  { id: "7a7ecfe31543426481953583b483a157", name: "Babus - Löwenstrasse" },
+] as const;
+
 function normalizeBranchId(value: string): string {
   return value.trim().toLowerCase().replace(/-/g, "");
 }
 
 const BRANCH_NAME_BY_ID = new Map(
-  [...BURGERMEISTER_BRANCHES, ...KITCHEN_REUNION_BRANCHES, ...OH_MY_GREEK_BRANCHES, ...LAAX_BRANCHES, ...PIZZA_NATION_BRANCHES, ...VAPIANO_BRANCHES, ...BSC_YOUNG_BOYS_BRANCHES, ...DADDY_FOOD_BRANCHES, ...CRUSTOPIA_BRANCHES, ...URBAN_RANCH_BRANCHES].map((branch) => [
+  [...BURGERMEISTER_BRANCHES, ...KITCHEN_REUNION_BRANCHES, ...OH_MY_GREEK_BRANCHES, ...LAAX_BRANCHES, ...PIZZA_NATION_BRANCHES, ...VAPIANO_BRANCHES, ...BSC_YOUNG_BOYS_BRANCHES, ...DADDY_FOOD_BRANCHES, ...CRUSTOPIA_BRANCHES, ...URBAN_RANCH_BRANCHES, ...CAMPING_BAD_RAGAZ_BRANCHES, ...MIT_UND_OHNE_BRANCHES, ...MANORA_BRANCHES, ...BABUS_BAKERY_BRANCHES].map((branch) => [
     normalizeBranchId(branch.id),
     branch.name,
   ])
@@ -208,6 +241,34 @@ const TEMPLATES = [
     backofficeId: "ordermonkey" as BackofficeId,
     orgId: "5fd7b623-790c-46a1-8557-416473270123",
     branches: URBAN_RANCH_BRANCHES.map((branch) => normalizeBranchId(branch.id)),
+  },
+  {
+    id: "camping_bad_ragaz",
+    name: "Camping Bad Ragaz",
+    backofficeId: "ordermonkey" as BackofficeId,
+    orgId: "18e5cc72-301b-4d72-a744-6aecdee8b22e",
+    branches: CAMPING_BAD_RAGAZ_BRANCHES.map((branch) => normalizeBranchId(branch.id)),
+  },
+  {
+    id: "mit_und_ohne",
+    name: "Mit & Ohne",
+    backofficeId: "ordermonkey" as BackofficeId,
+    orgId: "78bfd85d-c01b-4bd0-8fb5-b1818e3280b6",
+    branches: MIT_UND_OHNE_BRANCHES.map((branch) => normalizeBranchId(branch.id)),
+  },
+  {
+    id: "manora",
+    name: "Manora",
+    backofficeId: "ordermonkey" as BackofficeId,
+    orgId: "5d30f903-aac6-4b71-b166-2f95f0615c0f",
+    branches: MANORA_BRANCHES.map((branch) => normalizeBranchId(branch.id)),
+  },
+  {
+    id: "babus_bakery",
+    name: "Babus Bakery",
+    backofficeId: "ordermonkey" as BackofficeId,
+    orgId: "d733c81e-408d-4ac4-a5e6-1c04e1744918",
+    branches: BABUS_BAKERY_BRANCHES.map((branch) => normalizeBranchId(branch.id)),
   },
 ];
 
@@ -1174,6 +1235,66 @@ function App() {
     }
   }
 
+  async function handleMitUndOhneReport() {
+    setRunLoading(true);
+    setRunError("");
+    const payload = buildRunPayload();
+    try {
+      const { blob, partialErrors, errorCount } = await postBlob("/api/mit-und-ohne-report", payload);
+      if (blob.size === 0) {
+        setRunError("Mit & Ohne Report returned an empty file.");
+        return;
+      }
+      const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const filename = `mit_und_ohne_kpi_${timestamp}.xlsx`;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      if (partialErrors) {
+        setRunError(`Downloaded partial results. ${errorCount} branch${errorCount !== 1 ? "es" : ""} failed:\n${partialErrors}`);
+      }
+    } catch (e: any) {
+      setRunError(e.message || "Mit & Ohne Report export failed");
+    } finally {
+      setRunLoading(false);
+    }
+  }
+
+  async function handleCampingBadRagazSeasonOverview() {
+    setRunLoading(true);
+    setRunError("");
+    const payload = buildRunPayload();
+    try {
+      const { blob, partialErrors, errorCount } = await postBlob("/api/camping-bad-ragaz-season-overview", payload);
+      if (blob.size === 0) {
+        setRunError("Saison-Overview returned an empty file.");
+        return;
+      }
+      const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const filename = `camping_bad_ragaz_saison_${timestamp}.xlsx`;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      if (partialErrors) {
+        setRunError(`Downloaded partial results. ${errorCount} branch${errorCount !== 1 ? "es" : ""} failed:\n${partialErrors}`);
+      }
+    } catch (e: any) {
+      setRunError(e.message || "Saison-Overview export failed");
+    } finally {
+      setRunLoading(false);
+    }
+  }
+
   function clearResults() {
     setRunResponse(null);
     setYbDashboardData(null);
@@ -1834,6 +1955,16 @@ function App() {
             {selectedTemplateId === "bsc_young_boys" && (
               <button className="secondary" onClick={handleYBSeasonDashboard} disabled={!canRun}>
                 📊 Season Dashboard
+              </button>
+            )}
+            {selectedTemplateId === "camping_bad_ragaz" && (
+              <button className="primary" onClick={handleCampingBadRagazSeasonOverview} disabled={!canRun}>
+                📊 Saison-Overview
+              </button>
+            )}
+            {selectedTemplateId === "mit_und_ohne" && (
+              <button className="primary" onClick={handleMitUndOhneReport} disabled={!canRun}>
+                📊 KPI Report
               </button>
             )}
             <input

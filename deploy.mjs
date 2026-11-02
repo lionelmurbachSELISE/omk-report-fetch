@@ -106,7 +106,13 @@ try {
   const fullCmd = `blocks release ${cmd} ${extraFlags}`;
   console.log(`▶ ${fullCmd}\n`);
 
-  const child = spawn("blocks", ["release", cmd, "--api-url", apiUrl,
+  // --repo: pass explicit repoId so deploy doesn't use the project-asset resourceId
+  // which may differ from the release-service repoId (3f76cb5d = omk-report-fetch prod)
+  const REPO_ID = "3f76cb5d-ba5d-4bf6-b402-2c275305b075";
+  const child = spawn("blocks", [
+    "release", cmd,
+    "--api-url", apiUrl,
+    ...(cmd === "deploy" ? ["--repo", REPO_ID] : []),
     ...(isDryRun ? ["--dry-run"] : ["--yes"]),
     ...(doWait ? ["--wait"] : []),
     "--json",

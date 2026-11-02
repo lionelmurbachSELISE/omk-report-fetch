@@ -33,6 +33,17 @@ LAAX_BRANCHES = {
     "4a16b0f8e78c4a59b17e21fc857180ff": "Restaurant Ikigai",
     "8b998652fb4c475e8b8e7795b6aac013": "Burgers",
     "9195daaea11f4e46b5dd73caab9ba300": "Camino Take Away",
+    "f30b0a0bc14047a3a727b445b796a761": "Berghaus Nagens",
+    "ed4cd315baa94f459fac120ec3a3556f": "Caffe NoName",
+    "aeee5405317f45319a0b25250f6622bf": "Casa Veglia",
+    "d3174f72a00e4ce794eef48b6ee9177a": "Elephant",
+    "42d542e7781b452996644ba06ab920ae": "Freeride Base",
+    "939eb35dc60d4e9da8f6131c2cee5da8": "Galaxy Restaurant",
+    "125a85852d2041349b384371915128a2": "Legna Bar",
+    "db58de2a787748139974d818f6d5cde6": "Satellite",
+    "d4a6467a918541069a44820c9d04e69f": "Tega Miez",
+    "bd0bbee5964644959667edfe051d8e33": "il Paun",
+    "a11c487593ba460083706d451175ece1": "il Pup",
 }
 
 PIZZA_NATION_BRANCHES = {
@@ -59,6 +70,27 @@ CRUSTOPIA_BRANCHES = {
     "c7011d48887d44948fd973e7bf119e71": "Crustopia KLG",
 }
 
+CAMPING_BAD_RAGAZ_BRANCHES = {
+    "66f554266b5d4509b6a812872a21304a": "Camping Bad Ragaz",
+}
+
+MIT_UND_OHNE_BRANCHES = {
+    "fe4dd6f70deb44bd8ad7faa81af4bae6": "Zürich HB",
+    "2f2ebc14379b4ef8a71725fe01efc8c7": "Lochergut",
+    "72162d828ea6447dab6d36ae9f4afdb0": "Luzern",
+    "562d77a2f68b48e0a2b6b0bcbbc6b6a4": "St. Gallen",
+    "d8b8e517c5e54d9797a8f278ae2a3d12": "Winterthur",
+}
+
+MANORA_BRANCHES = {
+    "4fe989f8dd224c8da91e3105c01c711e": "Emmen",
+}
+
+BABUS_BAKERY_BRANCHES = {
+    "6b1b06af796446bfb2214eb3253ba07d": "Theaterstrasse",
+    "7a7ecfe31543426481953583b483a157": "Löwenstrasse",
+}
+
 BURGERMEISTER_BRANCHES = {
     "1d470650037549598bfcd7030248ca20": "BM Kaserne",
     "e35ed51974f8463ab2a2f408fcd72151": "BM Altstetten",
@@ -73,10 +105,11 @@ BURGERMEISTER_BRANCHES = {
     "976ebb7656be460086d78f2fa1ce9772": "BM Oberdorf",
     "46cfdc648fb84c0bad5b40fe5e6f0bee": "BM Oerlikon",
     "142f98a760554108aba54c34c558fde7": "BM Winterthur",
+    "cc11b60f418e4b2e8aaee8f05fa5d53e": "BM Bern",
 }
 
 # Combined lookup across all orgs that support the accounting export.
-BRANCH_LABELS = {**KITCHEN_REUNION_BRANCHES, **LAAX_BRANCHES, **PIZZA_NATION_BRANCHES, **VAPIANO_BRANCHES, **BSC_YOUNG_BOYS_BRANCHES, **DADDY_FOOD_BRANCHES, **CRUSTOPIA_BRANCHES, **BURGERMEISTER_BRANCHES}
+BRANCH_LABELS = {**KITCHEN_REUNION_BRANCHES, **LAAX_BRANCHES, **PIZZA_NATION_BRANCHES, **VAPIANO_BRANCHES, **BSC_YOUNG_BOYS_BRANCHES, **DADDY_FOOD_BRANCHES, **CRUSTOPIA_BRANCHES, **BURGERMEISTER_BRANCHES, **CAMPING_BAD_RAGAZ_BRANCHES, **MIT_UND_OHNE_BRANCHES, **MANORA_BRANCHES, **BABUS_BAKERY_BRANCHES}
 
 # Maps an organization id (as sent in the run request) to a human-readable
 # label used in the summary sheet title.
@@ -88,6 +121,10 @@ ORG_LABELS = {
     "95e43289-85d5-49dd-8204-afe17c51a3ef": "BSC Young Boys",
     "611ec831-3e8d-44bb-8c16-fbc2bb1793ea": "Daddy Food",
     "83930a21-48d8-485c-9bcd-6f18b28806c6": "Crustopia KLG",
+    "18e5cc72-301b-4d72-a744-6aecdee8b22e": "Camping Bad Ragaz",
+    "78bfd85d-c01b-4bd0-8fb5-b1818e3280b6": "Mit & Ohne",
+    "5d30f903-aac6-4b71-b166-2f95f0615c0f": "Manora",
+    "d733c81e-408d-4ac4-a5e6-1c04e1744918": "Babus Bakery",
 }
 
 ACCOUNTING_QUERY_TEMPLATE = """query findData {
@@ -1470,6 +1507,1106 @@ def build_young_boys_season_dashboard(req: RunRequest) -> Dict[str, Any]:
 
     return {"matches": result_matches, "season": season, "errors": errors}
 
+
+def build_camping_bad_ragaz_season_overview(req: RunRequest) -> Tuple[bytes, List[str], List[ProgressEvent]]:
+    """Saison-Overview für Camping Bad Ragaz: Summary-Sheet + monatliche Produktsheets.
+
+    Gefiltert: UnitPrice == 0 (Kasse) und DeviceType LIGHTSPEED werden ignoriert.
+    """
+    from openpyxl.chart import BarChart, Reference
+
+    try:
+        import zoneinfo
+        _TZ = zoneinfo.ZoneInfo("Europe/Zurich")
+    except Exception:
+        _TZ = None
+
+    MONTH_DE = [
+        "", "Januar", "Februar", "März", "April", "Mai", "Juni",
+        "Juli", "August", "September", "Oktober", "November", "Dezember",
+    ]
+
+    # Classify a product name as drink vs food
+    DRINK_SIGNALS = [
+        "pet", "0.5l", "0.33l", "1dl", "2dl", "3dl", "4dl", "5dl",
+        "vitamin well", "red bull", "arkina", "rivella", "ice tea",
+        "apfelschorle", "rhäzünser", "sinalco", "mineralwasser",
+        "coca", "fanta", "sprite", "bier", "wein", "wine", "rosé", "rose",
+        "weisswein", "rotwein", "prosecco", "hugo", "heidii", "spiegelberg",
+        "feldschlösschen", "panache",
+    ]
+
+    def _is_drink(name: str) -> bool:
+        n = name.lower()
+        return any(s in n for s in DRINK_SIGNALS)
+
+    orders, events, errors = fetch_accounting_orders(req)
+    any_ok = any(e.status == "ok" for e in events)
+    if not orders and errors and not any_ok:
+        raise RuntimeError("Export failed – no rows collected. Errors: " + "; ".join(errors[:5]))
+
+    orders = _deduplicate_retry_orders(orders)
+    seen_orders: set[str] = set()
+
+    # month_key -> product_name -> {qty, revenue}
+    monthly_products: Dict[str, Dict[str, Dict]] = {}
+    # month_key -> {orders, revenue, food_orders, upsell_orders, tips, kiosk_orders, app_orders}
+    monthly_stats: Dict[str, Dict] = {}
+    # month_key -> {orders, revenue} for Lightspeed (traditional POS)
+    ls_monthly_stats: Dict[str, Dict] = {}
+    all_drink_qty = Decimal("0")
+    all_drink_revenue = Decimal("0")
+
+    for order in orders:
+        item_id = str(order.get("ItemId") or "")
+        if not item_id or item_id in seen_orders:
+            continue
+        seen_orders.add(item_id)
+
+        device_type = str((order.get("Device") or {}).get("DeviceType") or "").upper()
+
+        create_raw = str(order.get("CreateDate") or "")
+        try:
+            dt_utc = datetime.fromisoformat(create_raw.replace("Z", "+00:00"))
+            dt_local = dt_utc.astimezone(_TZ) if _TZ else dt_utc
+        except Exception:
+            continue
+
+        month_key = dt_local.strftime("%Y-%m")
+
+        # Track Lightspeed separately instead of skipping
+        if device_type == "LIGHTSPEED":
+            if month_key not in ls_monthly_stats:
+                ls_monthly_stats[month_key] = {"orders": 0, "revenue": Decimal("0")}
+            ls_rev = Decimal("0")
+            ls_has_paid = False
+            for product in (order.get("OrderProducts") or []):
+                if not isinstance(product, dict):
+                    continue
+                unit_price = _decimal(product.get("UnitPrice"))
+                if unit_price <= Decimal("0"):
+                    continue
+                qty = _decimal(product.get("Quantity"))
+                if qty <= 0:
+                    continue
+                mod_total = _modifier_total(product)
+                rev = (unit_price * qty) + mod_total - _decimal(product.get("DiscountAmount"))
+                if rev > Decimal("0"):
+                    ls_rev += rev
+                    ls_has_paid = True
+            if ls_has_paid:
+                ls_monthly_stats[month_key]["orders"] += 1
+                ls_monthly_stats[month_key]["revenue"] += ls_rev
+            continue
+
+        if month_key not in monthly_products:
+            monthly_products[month_key] = {}
+        if month_key not in monthly_stats:
+            monthly_stats[month_key] = {
+                "orders": 0, "revenue": Decimal("0"),
+                "food_orders": 0, "upsell_orders": 0,
+                "tips": Decimal("0"),
+                "kiosk_orders": 0, "app_orders": 0,
+            }
+
+        order_has_paid = False
+        order_has_food = False
+        order_has_drink = False
+        order_revenue = Decimal("0")
+
+        for product in (order.get("OrderProducts") or []):
+            if not isinstance(product, dict):
+                continue
+            unit_price = _decimal(product.get("UnitPrice"))
+            if unit_price <= Decimal("0"):
+                continue
+
+            name = _extract_de_name(product.get("Name") or "")
+            qty = _decimal(product.get("Quantity"))
+            if not name or qty <= 0:
+                continue
+
+            mod_total = _modifier_total(product)
+            revenue = (unit_price * qty) + mod_total - _decimal(product.get("DiscountAmount"))
+            if revenue < Decimal("0"):
+                revenue = Decimal("0")
+
+            order_has_paid = True
+            order_revenue += revenue
+
+            if _is_drink(name):
+                order_has_drink = True
+                all_drink_qty += qty
+                all_drink_revenue += revenue
+            else:
+                order_has_food = True
+
+            if name not in monthly_products[month_key]:
+                monthly_products[month_key][name] = {"qty": Decimal("0"), "revenue": Decimal("0")}
+            monthly_products[month_key][name]["qty"] += qty
+            monthly_products[month_key][name]["revenue"] += revenue
+
+        if order_has_paid:
+            monthly_stats[month_key]["orders"] += 1
+            monthly_stats[month_key]["revenue"] += order_revenue
+            monthly_stats[month_key]["tips"] += _decimal(order.get("TipAmount"))
+            if device_type == "KIOSK":
+                monthly_stats[month_key]["kiosk_orders"] += 1
+            else:
+                monthly_stats[month_key]["app_orders"] += 1
+            if order_has_food:
+                monthly_stats[month_key]["food_orders"] += 1
+                if order_has_drink:
+                    monthly_stats[month_key]["upsell_orders"] += 1
+
+    # ── Build Workbook ────────────────────────────────────────────────────────
+    GREEN       = "1B6B3A"
+    LIGHT_GREEN = "E8F5E9"
+    AMBER       = "D97706"
+    BLUE        = "1E40AF"
+    WHITE       = "FFFFFF"
+    TOTAL_BG    = "D5E8D4"
+    MONEY_FMT   = '#,##0.00'
+    PCT_FMT     = '0.0%'
+
+    H_FILL  = PatternFill(fill_type="solid", fgColor=GREEN)
+    H_FONT  = Font(bold=True, color=WHITE)
+    LG_FILL = PatternFill(fill_type="solid", fgColor=LIGHT_GREEN)
+    T_FILL  = PatternFill(fill_type="solid", fgColor=TOTAL_BG)
+
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+
+    sorted_months = sorted(monthly_stats.keys())
+
+    # ── Pre-compute season totals ─────────────────────────────────────────────
+    total_orders      = sum(s["orders"]       for s in monthly_stats.values())
+    total_revenue     = sum(s["revenue"]      for s in monthly_stats.values())
+    total_tips        = sum(s["tips"]         for s in monthly_stats.values())
+    total_food_orders = sum(s["food_orders"]  for s in monthly_stats.values())
+    total_upsell      = sum(s["upsell_orders"] for s in monthly_stats.values())
+    total_upsell_rate = Decimal(total_upsell) / total_food_orders if total_food_orders else Decimal("0")
+    avg_drink_price   = all_drink_revenue / all_drink_qty if all_drink_qty > 0 else Decimal("5.00")
+    food_no_drink     = total_food_orders - total_upsell
+
+    # ── Summary Sheet ─────────────────────────────────────────────────────────
+    ws = workbook.create_sheet(title="📊 Saison Summary")
+    ws.sheet_view.showGridLines = False
+
+    # Title
+    ws["A1"] = "Camping Bad Ragaz – Saison Übersicht"
+    ws["A1"].font = Font(bold=True, size=18, color=GREEN)
+    ws.merge_cells("A1:H1")
+    ws.row_dimensions[1].height = 30
+
+    # ── Section 1: Monatsübersicht ─────────────────────────────────────────
+    SEC1_ROW = 3
+    ws.cell(row=SEC1_ROW, column=1, value="Monatsübersicht").font = Font(bold=True, size=12, color=GREEN)
+
+    HDR_ROW = SEC1_ROW + 1
+    for col, h in enumerate(["Monat", "Bestellungen", "Umsatz (CHF)", "Trinkgeld (CHF)", "Ø Bestellwert", "Essen-Orders", "Upsell-Orders", "Upsell-Rate", "Kiosk Orders", "App Orders"], start=1):
+        c = ws.cell(row=HDR_ROW, column=col, value=h)
+        c.font = H_FONT; c.fill = H_FILL; c.alignment = Alignment(horizontal="center")
+
+    DATA_START = HDR_ROW + 1
+    for i, mk in enumerate(sorted_months):
+        row = DATA_START + i
+        s = monthly_stats[mk]
+        yr, mn = int(mk[:4]), int(mk[5:7])
+        n       = s["orders"]
+        rev     = s["revenue"]
+        tips    = s["tips"]
+        avg_ov  = rev / n if n else Decimal("0")
+        fo      = s["food_orders"]
+        uo      = s["upsell_orders"]
+        ur      = Decimal(uo) / fo if fo else Decimal("0")
+
+        ws.cell(row=row, column=1, value=f"{MONTH_DE[mn]} {yr}")
+        ws.cell(row=row, column=2, value=n)
+        c = ws.cell(row=row, column=3, value=_money(rev));   c.number_format = MONEY_FMT
+        c = ws.cell(row=row, column=4, value=_money(tips));  c.number_format = MONEY_FMT
+        c = ws.cell(row=row, column=5, value=_money(avg_ov)); c.number_format = MONEY_FMT
+        ws.cell(row=row, column=6, value=fo)
+        ws.cell(row=row, column=7, value=uo)
+        c = ws.cell(row=row, column=8, value=float(ur));     c.number_format = PCT_FMT
+        ws.cell(row=row, column=9, value=s.get("kiosk_orders", 0))
+        ws.cell(row=row, column=10, value=s.get("app_orders", 0))
+
+        if i % 2 == 0:
+            for col in range(1, 11):
+                ws.cell(row=row, column=col).fill = LG_FILL
+
+    TOT_ROW = DATA_START + len(sorted_months)
+    avg_all = total_revenue / total_orders if total_orders else Decimal("0")
+    total_kiosk_orders = sum(s.get("kiosk_orders", 0) for s in monthly_stats.values())
+    total_app_orders   = sum(s.get("app_orders", 0) for s in monthly_stats.values())
+    vals_t = [("TOTAL", True, None), (total_orders, True, None),
+              (_money(total_revenue), True, MONEY_FMT), (_money(total_tips), True, MONEY_FMT),
+              (_money(avg_all), True, MONEY_FMT),
+              (total_food_orders, True, None), (total_upsell, True, None),
+              (float(total_upsell_rate), True, PCT_FMT),
+              (total_kiosk_orders, True, None), (total_app_orders, True, None)]
+    for col, (val, bold, fmt) in enumerate(vals_t, start=1):
+        c = ws.cell(row=TOT_ROW, column=col, value=val)
+        c.font = Font(bold=bold); c.fill = T_FILL
+        if fmt: c.number_format = fmt
+
+    # Column widths (summary table)
+    for col_letter, width in [("A", 18), ("B", 14), ("C", 16), ("D", 16), ("E", 16), ("F", 14), ("G", 16), ("H", 14), ("I", 14), ("J", 14)]:
+        ws.column_dimensions[col_letter].width = width
+
+    # ── Chart 1: Umsatz pro Monat ─────────────────────────────────────────────
+    chart_rev = BarChart()
+    chart_rev.type = "col"
+    chart_rev.title = "Umsatz pro Monat (CHF)"
+    chart_rev.y_axis.title = "CHF"
+    chart_rev.style = 2
+    chart_rev.width = 20; chart_rev.height = 12
+    chart_rev.add_data(Reference(ws, min_col=3, max_col=3, min_row=HDR_ROW, max_row=TOT_ROW - 1), titles_from_data=True)
+    chart_rev.set_categories(Reference(ws, min_col=1, min_row=DATA_START, max_row=TOT_ROW - 1))
+    ws.add_chart(chart_rev, "I3")
+
+    # ── Chart 2: Upsell-Rate pro Monat ───────────────────────────────────────
+    chart_up = BarChart()
+    chart_up.type = "col"
+    chart_up.title = "Upsell-Rate pro Monat"
+    chart_up.y_axis.numFmt = '0%'
+    chart_up.style = 2
+    chart_up.width = 20; chart_up.height = 12
+    chart_up.add_data(Reference(ws, min_col=8, max_col=8, min_row=HDR_ROW, max_row=TOT_ROW - 1), titles_from_data=True)
+    chart_up.set_categories(Reference(ws, min_col=1, min_row=DATA_START, max_row=TOT_ROW - 1))
+    ws.add_chart(chart_up, "I23")
+
+    # ── Section 2: Upselling Analyse ──────────────────────────────────────────
+    UP_SEC = TOT_ROW + 2
+    ws.cell(row=UP_SEC, column=1, value="Upselling Analyse").font = Font(bold=True, size=12, color=GREEN)
+
+    UP_HDR = UP_SEC + 1
+    for col, h in enumerate(["Kennzahl", "Wert"], start=1):
+        c = ws.cell(row=UP_HDR, column=col, value=h)
+        c.font = H_FONT; c.fill = H_FILL; c.alignment = Alignment(horizontal="center")
+
+    upsell_data = [
+        ("Saison Total Essen-Orders",         total_food_orders,             None,     False),
+        ("davon mit Getränk (Upsell)",         total_upsell,                  None,     False),
+        ("Essen-Orders OHNE Getränk",          food_no_drink,                 None,     False),
+        ("Aktuelle Upsell-Rate",               float(total_upsell_rate),      PCT_FMT,  True),
+        ("Ø Getränkepreis (CHF)",              _money(avg_drink_price),       MONEY_FMT, False),
+        ("─── Upsell-Potenzial ───",           "",                            None,     False),
+        ("Zusatz-Umsatz bei 40% Ziel (CHF)",   _money(max(Decimal("0"), Decimal("0.4") * total_food_orders - total_upsell) * avg_drink_price), MONEY_FMT, True),
+        ("Zusatz-Umsatz bei 60% Ziel (CHF)",   _money(max(Decimal("0"), Decimal("0.6") * total_food_orders - total_upsell) * avg_drink_price), MONEY_FMT, True),
+        ("Zusatz-Umsatz bei 80% Ziel (CHF)",   _money(max(Decimal("0"), Decimal("0.8") * total_food_orders - total_upsell) * avg_drink_price), MONEY_FMT, True),
+    ]
+
+    for i, (label, val, fmt, bold) in enumerate(upsell_data):
+        row = UP_HDR + 1 + i
+        c1 = ws.cell(row=row, column=1, value=label)
+        c2 = ws.cell(row=row, column=2, value=val)
+        if bold:
+            c1.font = Font(bold=True); c2.font = Font(bold=True, color=GREEN)
+        if fmt:
+            c2.number_format = fmt
+        if i % 2 == 0:
+            c1.fill = LG_FILL; c2.fill = LG_FILL
+
+    ws.column_dimensions["A"].width = 36
+    ws.column_dimensions["B"].width = 18
+
+    # ── Section 3: Top 10 Produkte Saison ────────────────────────────────────
+    all_products: Dict[str, Dict] = {}
+    for prods in monthly_products.values():
+        for name, vals in prods.items():
+            if name not in all_products:
+                all_products[name] = {"qty": Decimal("0"), "revenue": Decimal("0")}
+            all_products[name]["qty"] += vals["qty"]
+            all_products[name]["revenue"] += vals["revenue"]
+
+    top10 = sorted(all_products.items(), key=lambda x: -x[1]["qty"])[:10]
+
+    TOP_SEC = UP_HDR + len(upsell_data) + 2
+    ws.cell(row=TOP_SEC, column=1, value="Top 10 Produkte – Saison").font = Font(bold=True, size=12, color=GREEN)
+
+    TOP_HDR = TOP_SEC + 1
+    for col, h in enumerate(["Produkt", "Anzahl", "Umsatz (CHF)"], start=1):
+        c = ws.cell(row=TOP_HDR, column=col, value=h)
+        c.font = H_FONT; c.fill = H_FILL; c.alignment = Alignment(horizontal="center")
+
+    TOP_DATA = TOP_HDR + 1
+    for i, (name, vals) in enumerate(top10):
+        row = TOP_DATA + i
+        ws.cell(row=row, column=1, value=name)
+        ws.cell(row=row, column=2, value=float(vals["qty"]))
+        c = ws.cell(row=row, column=3, value=_money(vals["revenue"]))
+        c.number_format = MONEY_FMT
+        if i % 2 == 0:
+            for col in range(1, 4):
+                ws.cell(row=row, column=col).fill = LG_FILL
+
+    # ── Chart 3: Top 10 Produkte (horizontal bar) ─────────────────────────────
+    chart_top = BarChart()
+    chart_top.type = "bar"
+    chart_top.title = "Top 10 Produkte (Anzahl)"
+    chart_top.x_axis.title = "Anzahl"
+    chart_top.style = 2
+    chart_top.width = 22; chart_top.height = 14
+    chart_top.add_data(Reference(ws, min_col=2, max_col=2, min_row=TOP_HDR, max_row=TOP_DATA + 9), titles_from_data=True)
+    chart_top.set_categories(Reference(ws, min_col=1, min_row=TOP_DATA, max_row=TOP_DATA + 9))
+    ws.add_chart(chart_top, f"E{TOP_SEC}")
+
+    # ── Section 4: Platform Vergleich OMK vs Lightspeed ──────────────────────
+    PLAT_SEC = TOP_DATA + len(top10) + 2
+    ws.cell(row=PLAT_SEC, column=1, value="Platform Vergleich – OMK vs Lightspeed").font = Font(bold=True, size=12, color=GREEN)
+
+    all_months_sorted = sorted(set(list(monthly_stats.keys()) + list(ls_monthly_stats.keys())))
+    PLAT_HDR = PLAT_SEC + 1
+    plat_hdrs = ["Monat", "OMK Orders", "OMK Umsatz (CHF)", "OMK Ø Basket", "LS Orders", "LS Umsatz (CHF)", "LS Ø Basket", "OMK Anteil %"]
+    for col, h in enumerate(plat_hdrs, start=1):
+        c = ws.cell(row=PLAT_HDR, column=col, value=h)
+        c.font = H_FONT; c.fill = H_FILL; c.alignment = Alignment(horizontal="center")
+
+    PLAT_DATA = PLAT_HDR + 1
+    total_ls_orders = 0
+    total_ls_rev = Decimal("0")
+    for i, mk in enumerate(all_months_sorted):
+        row = PLAT_DATA + i
+        yr, mn = int(mk[:4]), int(mk[5:7])
+        omk_s = monthly_stats.get(mk, {})
+        ls_s  = ls_monthly_stats.get(mk, {})
+        omk_n   = omk_s.get("orders", 0)
+        omk_rev = omk_s.get("revenue", Decimal("0"))
+        ls_n    = ls_s.get("orders", 0)
+        ls_rev  = ls_s.get("revenue", Decimal("0"))
+        omk_avg = _money(omk_rev / omk_n) if omk_n else 0.0
+        ls_avg  = _money(ls_rev / ls_n) if ls_n else 0.0
+        total_n = omk_n + ls_n
+        omk_pct = round(omk_n / total_n * 100, 1) if total_n else 0.0
+        total_ls_orders += ls_n
+        total_ls_rev += ls_rev
+
+        ws.cell(row=row, column=1, value=f"{MONTH_DE[mn]} {yr}")
+        ws.cell(row=row, column=2, value=omk_n)
+        c = ws.cell(row=row, column=3, value=_money(omk_rev)); c.number_format = MONEY_FMT
+        c = ws.cell(row=row, column=4, value=omk_avg); c.number_format = MONEY_FMT
+        ws.cell(row=row, column=5, value=ls_n)
+        c = ws.cell(row=row, column=6, value=_money(ls_rev)); c.number_format = MONEY_FMT
+        c = ws.cell(row=row, column=7, value=ls_avg); c.number_format = MONEY_FMT
+        c = ws.cell(row=row, column=8, value=omk_pct); c.number_format = "0.0%"
+        if i % 2 == 0:
+            for col in range(1, 9):
+                ws.cell(row=row, column=col).fill = LG_FILL
+
+    PLAT_TOT = PLAT_DATA + len(all_months_sorted)
+    total_comb = total_orders + total_ls_orders
+    omk_avg_all = _money(total_revenue / total_orders) if total_orders else 0.0
+    ls_avg_all  = _money(total_ls_rev / total_ls_orders) if total_ls_orders else 0.0
+    omk_pct_all = round(total_orders / total_comb * 100, 1) if total_comb else 0.0
+    plat_totals = [("TOTAL", True, None), (total_orders, True, None),
+                   (_money(total_revenue), True, MONEY_FMT), (omk_avg_all, True, MONEY_FMT),
+                   (total_ls_orders, True, None), (_money(total_ls_rev), True, MONEY_FMT),
+                   (ls_avg_all, True, MONEY_FMT), (omk_pct_all, True, "0.0%")]
+    for col, (val, bold, fmt) in enumerate(plat_totals, start=1):
+        c = ws.cell(row=PLAT_TOT, column=col, value=val)
+        c.font = Font(bold=bold); c.fill = T_FILL
+        if fmt: c.number_format = fmt
+
+    note_row = PLAT_TOT + 1
+    note = ws.cell(row=note_row, column=1, value="LS = Lightspeed (traditionelles Kassensystem) · OMK = ORDERMONKEY Kiosk/App")
+    note.font = Font(size=8, italic=True, color="888888")
+
+    # ── Monthly Sheets ────────────────────────────────────────────────────────
+    for month_key in sorted_months:
+        yr, mn = int(month_key[:4]), int(month_key[5:7])
+        ws_m = workbook.create_sheet(title=f"{MONTH_DE[mn]} {yr}")
+
+        for col, label in enumerate(["Produkt", "Anzahl", "Umsatz (CHF)"], start=1):
+            c = ws_m.cell(row=1, column=col, value=label)
+            c.font = H_FONT; c.fill = H_FILL; c.alignment = Alignment(horizontal="center")
+
+        products = monthly_products[month_key]
+        row_idx = 2
+        for name, vals in sorted(products.items(), key=lambda x: -x[1]["qty"]):
+            ws_m.cell(row=row_idx, column=1, value=name)
+            ws_m.cell(row=row_idx, column=2, value=float(vals["qty"]))
+            c = ws_m.cell(row=row_idx, column=3, value=_money(vals["revenue"]))
+            c.number_format = '#,##0.00'
+            row_idx += 1
+
+        tq = sum(v["qty"] for v in products.values())
+        tr = sum(v["revenue"] for v in products.values())
+        ws_m.cell(row=row_idx, column=1, value="TOTAL").font = Font(bold=True)
+        ws_m.cell(row=row_idx, column=2, value=float(tq)).font = Font(bold=True)
+        c = ws_m.cell(row=row_idx, column=3, value=_money(tr))
+        c.font = Font(bold=True); c.number_format = '#,##0.00'
+
+        month_tips = monthly_stats.get(month_key, {}).get("tips", Decimal("0"))
+        row_idx += 1
+        ws_m.cell(row=row_idx, column=1, value="Trinkgeld").font = Font(bold=True, color="1B6B3A")
+        c = ws_m.cell(row=row_idx, column=3, value=_money(month_tips))
+        c.font = Font(bold=True, color="1B6B3A"); c.number_format = '#,##0.00'
+
+        ws_m.column_dimensions["A"].width = 38
+        ws_m.column_dimensions["B"].width = 10
+        ws_m.column_dimensions["C"].width = 16
+
+    if not workbook.sheetnames:
+        ws_e = workbook.create_sheet(title="Keine Daten")
+        ws_e.cell(row=1, column=1, value="Keine Bestellungen im gewählten Zeitraum gefunden.")
+
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue(), errors, events
+
+
+def build_mit_und_ohne_report(req: RunRequest) -> Tuple[bytes, List[str], List[ProgressEvent]]:
+    """KPI-Report für Mit & Ohne: Standortübersicht, Yaprak-Breakdown, Monatstrend."""
+    from openpyxl.chart import BarChart, Reference
+    import json as _json
+
+    try:
+        import zoneinfo
+        _TZ = zoneinfo.ZoneInfo("Europe/Zurich")
+    except Exception:
+        _TZ = None
+
+    MONTH_DE = [
+        "", "Januar", "Februar", "März", "April", "Mai", "Juni",
+        "Juli", "August", "September", "Oktober", "November", "Dezember",
+    ]
+
+    MUO_DRINK_SIGNALS = [
+        "ayran", "coca", "cola", "fanta", "sprite", "rivella",
+        "valser", "wasser", "san benedetto", "red bull", "eistee",
+        "ice tea", "mineralwasser", "getränk",
+    ]
+    YAPRAK_SIGNALS = ("yaprak",)
+    YAPRAK_SIZES = ("120g", "150g", "180g")
+
+    def _is_drink_muo(name: str) -> bool:
+        n = name.lower()
+        return any(s in n for s in MUO_DRINK_SIGNALS)
+
+    def _modifier_size(product: Dict[str, Any]) -> str | None:
+        for mod in (product.get("OrderProductModifiers") or []):
+            if not isinstance(mod, dict):
+                continue
+            name_raw = str(mod.get("Name") or "")
+            try:
+                parsed = _json.loads(name_raw)
+                if isinstance(parsed, dict):
+                    for v in parsed.values():
+                        if isinstance(v, str) and v.strip() in YAPRAK_SIZES:
+                            return v.strip()
+            except Exception:
+                pass
+            for size in YAPRAK_SIZES:
+                if size in name_raw:
+                    return size
+        return None
+
+    branch_ids = list(MIT_UND_OHNE_BRANCHES.keys())
+    branch_names = MIT_UND_OHNE_BRANCHES
+
+    def _new_bs() -> Dict[str, Any]:
+        return {
+            "orders": 0,
+            "revenue": Decimal("0"),
+            "tips": Decimal("0"),
+            "food_orders": 0,
+            "upsell_orders": 0,
+            "yaprak_120": 0,
+            "yaprak_150": 0,
+            "yaprak_180": 0,
+            "device": defaultdict(int),
+            "payment": defaultdict(lambda: Decimal("0")),
+            "products": {},
+        }
+
+    branch_stats: Dict[str, Dict[str, Any]] = {bid: _new_bs() for bid in branch_ids}
+    monthly_all: Dict[str, Dict[str, Any]] = {}
+    branch_monthly: Dict[str, Dict[str, Dict[str, Any]]] = {bid: {} for bid in branch_ids}
+
+    orders, events, errors = fetch_accounting_orders(req)
+    any_ok = any(e.status == "ok" for e in events)
+    if not orders and errors and not any_ok:
+        raise RuntimeError("Export failed – no rows collected. Errors: " + "; ".join(errors[:5]))
+
+    orders = _deduplicate_retry_orders(orders)
+    seen_orders: set[str] = set()
+    all_drink_qty = Decimal("0")
+    all_drink_revenue = Decimal("0")
+
+    for order in orders:
+        item_id = str(order.get("ItemId") or "")
+        if not item_id or item_id in seen_orders:
+            continue
+        seen_orders.add(item_id)
+
+        branch_uuid = _normalize_branch_id(str(order.get("BranchUUID") or ""))
+        if branch_uuid not in branch_stats:
+            continue
+
+        create_raw = str(order.get("CreateDate") or "")
+        try:
+            dt_utc = datetime.fromisoformat(create_raw.replace("Z", "+00:00"))
+            dt_local = dt_utc.astimezone(_TZ) if _TZ else dt_utc
+        except Exception:
+            continue
+
+        month_key = dt_local.strftime("%Y-%m")
+        if month_key not in monthly_all:
+            monthly_all[month_key] = {"orders": 0, "revenue": Decimal("0")}
+        if month_key not in branch_monthly[branch_uuid]:
+            branch_monthly[branch_uuid][month_key] = {"orders": 0, "revenue": Decimal("0")}
+
+        device_type = str((order.get("Device") or {}).get("DeviceType") or "").strip().upper() or "UNBEKANNT"
+        payment_method = str(order.get("PaymentMethod") or "").strip() or "Unbekannt"
+        tip_amount = _decimal(order.get("TipAmount"))
+
+        bs = branch_stats[branch_uuid]
+        order_has_paid = False
+        order_has_food = False
+        order_has_drink = False
+        order_revenue = Decimal("0")
+
+        for product in (order.get("OrderProducts") or []):
+            if not isinstance(product, dict):
+                continue
+            unit_price = _decimal(product.get("UnitPrice"))
+            if unit_price <= Decimal("0"):
+                continue
+
+            name = _extract_de_name(product.get("Name") or "")
+            qty = _decimal(product.get("Quantity"))
+            if not name or qty <= 0:
+                continue
+
+            mod_total = _modifier_total(product)
+            revenue = (unit_price * qty) + mod_total - _decimal(product.get("DiscountAmount"))
+            if revenue < Decimal("0"):
+                revenue = Decimal("0")
+
+            order_has_paid = True
+            order_revenue += revenue
+
+            if _is_drink_muo(name):
+                order_has_drink = True
+                all_drink_qty += qty
+                all_drink_revenue += revenue
+            else:
+                order_has_food = True
+                name_lower = name.lower()
+                if any(s in name_lower for s in YAPRAK_SIGNALS):
+                    size = _modifier_size(product)
+                    if size == "120g":
+                        bs["yaprak_120"] += int(qty)
+                    elif size == "150g":
+                        bs["yaprak_150"] += int(qty)
+                    elif size == "180g":
+                        bs["yaprak_180"] += int(qty)
+
+            if name not in bs["products"]:
+                bs["products"][name] = {"qty": Decimal("0"), "revenue": Decimal("0")}
+            bs["products"][name]["qty"] += qty
+            bs["products"][name]["revenue"] += revenue
+
+        if order_has_paid:
+            bs["orders"] += 1
+            bs["revenue"] += order_revenue
+            bs["tips"] += tip_amount
+            bs["device"][device_type] += 1
+            bs["payment"][payment_method] += order_revenue
+            monthly_all[month_key]["orders"] += 1
+            monthly_all[month_key]["revenue"] += order_revenue
+            branch_monthly[branch_uuid][month_key]["orders"] += 1
+            branch_monthly[branch_uuid][month_key]["revenue"] += order_revenue
+            if order_has_food:
+                bs["food_orders"] += 1
+                if order_has_drink:
+                    bs["upsell_orders"] += 1
+
+    # ── Totals ────────────────────────────────────────────────────────────────
+    total_orders = sum(bs["orders"] for bs in branch_stats.values())
+    total_revenue = sum(bs["revenue"] for bs in branch_stats.values())
+    total_tips = sum(bs["tips"] for bs in branch_stats.values())
+    total_food_orders = sum(bs["food_orders"] for bs in branch_stats.values())
+    total_upsell = sum(bs["upsell_orders"] for bs in branch_stats.values())
+    total_upsell_rate = Decimal(total_upsell) / total_food_orders if total_food_orders else Decimal("0")
+    avg_basket = total_revenue / total_orders if total_orders else Decimal("0")
+    avg_drink_price = all_drink_revenue / all_drink_qty if all_drink_qty > 0 else Decimal("5.00")
+    total_yaprak_120 = sum(bs["yaprak_120"] for bs in branch_stats.values())
+    total_yaprak_150 = sum(bs["yaprak_150"] for bs in branch_stats.values())
+    total_yaprak_180 = sum(bs["yaprak_180"] for bs in branch_stats.values())
+    total_yaprak = total_yaprak_120 + total_yaprak_150 + total_yaprak_180
+
+    sorted_months = sorted(monthly_all.keys())
+    date_range_str = ""
+    if sorted_months:
+        s_yr, s_mn = int(sorted_months[0][:4]), int(sorted_months[0][5:7])
+        e_yr, e_mn = int(sorted_months[-1][:4]), int(sorted_months[-1][5:7])
+        date_range_str = f"{MONTH_DE[s_mn]} {s_yr} – {MONTH_DE[e_mn]} {e_yr}"
+
+    # ── Workbook styles ───────────────────────────────────────────────────────
+    GREEN        = "1B6B3A"
+    LIGHT_GREEN  = "E8F5E9"
+    ALT_ROW      = "F1F8E9"
+    TOTAL_BG     = "C8E6C9"
+    WHITE        = "FFFFFF"
+    TILE_BG_HEX  = "F0FAF4"
+    MONEY_FMT    = '#,##0.00'
+    PCT_FMT      = '0.0%'
+    INT_FMT      = '#,##0'
+
+    H_FILL   = PatternFill(fill_type="solid", fgColor=GREEN)
+    H_FONT   = Font(bold=True, color=WHITE, size=10)
+    LG_FILL  = PatternFill(fill_type="solid", fgColor=LIGHT_GREEN)
+    ALT_FILL = PatternFill(fill_type="solid", fgColor=ALT_ROW)
+    T_FILL   = PatternFill(fill_type="solid", fgColor=TOTAL_BG)
+    TILE_FILL = PatternFill(fill_type="solid", fgColor=TILE_BG_HEX)
+
+    def _m(v: Any) -> float:
+        """Safe money formatter: converts anything to Decimal before quantizing."""
+        if not isinstance(v, Decimal):
+            v = _decimal(v)
+        return _m(v)
+
+    def _hdr(ws_target, row: int, col: int, value: str, align: str = "center") -> None:
+        c = ws_target.cell(row=row, column=col, value=value)
+        c.font = H_FONT; c.fill = H_FILL
+        c.alignment = Alignment(horizontal=align, vertical="center", wrap_text=True)
+
+    def _alt_fill(ws_target, row: int, ncols: int, idx: int) -> None:
+        fill = LG_FILL if idx % 2 == 0 else ALT_FILL
+        for col in range(1, ncols + 1):
+            ws_target.cell(row=row, column=col).fill = fill
+
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+
+    # ── Sheet 1: Standort-Übersicht ───────────────────────────────────────────
+    ws = workbook.create_sheet(title="📊 Standort-Übersicht")
+    ws.sheet_view.showGridLines = False
+    ws.page_setup.paperSize = 9
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+
+    ws["A1"] = "Mit & Ohne – KPI Report"
+    ws["A1"].font = Font(bold=True, size=22, color=GREEN)
+    ws.merge_cells("A1:J1")
+    ws.row_dimensions[1].height = 38
+
+    ws["A2"] = date_range_str
+    ws["A2"].font = Font(italic=True, size=11, color="555555")
+    ws.merge_cells("A2:J2")
+    ws.row_dimensions[2].height = 18
+
+    # KPI tiles (row 4-6)
+    tiles = [
+        ("Gesamtumsatz", _m(total_revenue), MONEY_FMT),
+        ("Bestellungen", total_orders, INT_FMT),
+        ("Ø Bestellwert", _m(avg_basket), MONEY_FMT),
+        ("Trinkgeld Total", _m(total_tips), MONEY_FMT),
+        ("Upsell-Rate", float(total_upsell_rate), PCT_FMT),
+    ]
+    for i, (label, val, fmt) in enumerate(tiles):
+        col = i * 2 + 1
+        c_lbl = ws.cell(row=4, column=col, value=label)
+        c_lbl.font = Font(size=9, color="666666", bold=True)
+        c_lbl.fill = TILE_FILL
+        c_lbl.alignment = Alignment(horizontal="center")
+        ws.merge_cells(start_row=4, start_column=col, end_row=4, end_column=col + 1)
+        c_val = ws.cell(row=5, column=col, value=val)
+        c_val.font = Font(bold=True, size=15, color=GREEN)
+        c_val.fill = TILE_FILL
+        c_val.number_format = fmt
+        c_val.alignment = Alignment(horizontal="center", vertical="center")
+        ws.merge_cells(start_row=5, start_column=col, end_row=5, end_column=col + 1)
+    ws.row_dimensions[4].height = 14
+    ws.row_dimensions[5].height = 28
+
+    # Section 1: Branch summary
+    SEC1 = 7
+    ws.cell(row=SEC1, column=1, value="Standort-Übersicht").font = Font(bold=True, size=12, color=GREEN)
+    HDR1 = SEC1 + 1
+    s1_hdrs = ["Standort", "Bestellungen", "Umsatz (CHF)", "Ø Bestellwert", "Trinkgeld", "Essen-Orders", "Upsell-Orders", "Upsell-Rate", "Yaprak Total"]
+    for col, h in enumerate(s1_hdrs, start=1):
+        _hdr(ws, HDR1, col, h)
+    ws.row_dimensions[HDR1].height = 28
+
+    D1 = HDR1 + 1
+    for i, bid in enumerate(branch_ids):
+        bs = branch_stats[bid]
+        row = D1 + i
+        n = bs["orders"]
+        rev = bs["revenue"]
+        avg_b = rev / n if n else Decimal("0")
+        fo = bs["food_orders"]
+        uo = bs["upsell_orders"]
+        ur = Decimal(uo) / fo if fo else Decimal("0")
+        yq = bs["yaprak_120"] + bs["yaprak_150"] + bs["yaprak_180"]
+
+        ws.cell(row=row, column=1, value=branch_names[bid])
+        ws.cell(row=row, column=2, value=n)
+        c = ws.cell(row=row, column=3, value=_m(rev)); c.number_format = MONEY_FMT
+        c = ws.cell(row=row, column=4, value=_m(avg_b)); c.number_format = MONEY_FMT
+        c = ws.cell(row=row, column=5, value=_m(bs["tips"])); c.number_format = MONEY_FMT
+        ws.cell(row=row, column=6, value=fo)
+        ws.cell(row=row, column=7, value=uo)
+        c = ws.cell(row=row, column=8, value=float(ur)); c.number_format = PCT_FMT
+        ws.cell(row=row, column=9, value=yq)
+        _alt_fill(ws, row, 9, i)
+
+    TOT1 = D1 + len(branch_ids)
+    tot1_vals = [
+        ("TOTAL", None), (total_orders, INT_FMT), (_m(total_revenue), MONEY_FMT),
+        (_m(avg_basket), MONEY_FMT), (_m(total_tips), MONEY_FMT),
+        (total_food_orders, None), (total_upsell, None),
+        (float(total_upsell_rate), PCT_FMT), (total_yaprak, None),
+    ]
+    for col, (val, fmt) in enumerate(tot1_vals, start=1):
+        c = ws.cell(row=TOT1, column=col, value=val)
+        c.font = Font(bold=True); c.fill = T_FILL
+        if fmt: c.number_format = fmt
+
+    col_widths = [("A", 16), ("B", 14), ("C", 16), ("D", 16), ("E", 15), ("F", 13), ("G", 14), ("H", 13), ("I", 13)]
+    for ltr, w in col_widths:
+        ws.column_dimensions[ltr].width = w
+
+    chart_rev = BarChart()
+    chart_rev.type = "col"; chart_rev.title = "Umsatz pro Standort (CHF)"
+    chart_rev.y_axis.title = "CHF"; chart_rev.style = 2
+    chart_rev.width = 22; chart_rev.height = 14
+    chart_rev.add_data(Reference(ws, min_col=3, max_col=3, min_row=HDR1, max_row=TOT1 - 1), titles_from_data=True)
+    chart_rev.set_categories(Reference(ws, min_col=1, min_row=D1, max_row=TOT1 - 1))
+    ws.add_chart(chart_rev, "K7")
+
+    # Section 2: Upsell analysis
+    UP_SEC = TOT1 + 2
+    ws.cell(row=UP_SEC, column=1, value="Upselling Analyse").font = Font(bold=True, size=12, color=GREEN)
+    UP_HDR = UP_SEC + 1
+    for col, h in enumerate(["Kennzahl", "Wert"], start=1):
+        _hdr(ws, UP_HDR, col, h)
+
+    food_no_drink = total_food_orders - total_upsell
+    upsell_rows = [
+        ("Total Essen-Orders (alle Standorte)", total_food_orders, None, False),
+        ("davon mit Getränk (Upsell)", total_upsell, None, False),
+        ("Essen-Orders OHNE Getränk", food_no_drink, None, False),
+        ("Aktuelle Upsell-Rate", float(total_upsell_rate), PCT_FMT, True),
+        ("Ø Getränkepreis (CHF)", _m(avg_drink_price), MONEY_FMT, False),
+        ("─── Upsell-Potenzial ───", "", None, False),
+        ("Zusatz-Umsatz bei 40% Ziel",
+         _m(max(Decimal("0"), Decimal("0.4") * total_food_orders - total_upsell) * avg_drink_price),
+         MONEY_FMT, True),
+        ("Zusatz-Umsatz bei 60% Ziel",
+         _m(max(Decimal("0"), Decimal("0.6") * total_food_orders - total_upsell) * avg_drink_price),
+         MONEY_FMT, True),
+        ("Zusatz-Umsatz bei 80% Ziel",
+         _m(max(Decimal("0"), Decimal("0.8") * total_food_orders - total_upsell) * avg_drink_price),
+         MONEY_FMT, True),
+    ]
+    for i, (label, val, fmt, bold) in enumerate(upsell_rows):
+        row = UP_HDR + 1 + i
+        c1 = ws.cell(row=row, column=1, value=label)
+        c2 = ws.cell(row=row, column=2, value=val)
+        if bold:
+            c1.font = Font(bold=True); c2.font = Font(bold=True, color=GREEN)
+        if fmt:
+            c2.number_format = fmt
+        if i % 2 == 0:
+            c1.fill = LG_FILL; c2.fill = LG_FILL
+    ws.column_dimensions["A"].width = 36
+    ws.column_dimensions["B"].width = 18
+
+    # ── Sheet 2: Yaprak Breakdown ─────────────────────────────────────────────
+    ws2 = workbook.create_sheet(title="🥙 Yaprak Breakdown")
+    ws2.sheet_view.showGridLines = False
+    ws2.page_setup.paperSize = 9; ws2.page_setup.orientation = "landscape"
+
+    ws2["A1"] = "Yaprak Grössenbreakdown"
+    ws2["A1"].font = Font(bold=True, size=18, color=GREEN)
+    ws2.merge_cells("A1:J1"); ws2.row_dimensions[1].height = 32
+
+    ws2["A2"] = date_range_str
+    ws2["A2"].font = Font(italic=True, size=10, color="555555")
+    ws2.merge_cells("A2:J2")
+
+    HDR_Y = 4
+    y_hdrs = ["Standort", "120g Qty", "120g Anteil", "150g Qty", "150g Anteil", "180g Qty", "180g Anteil", "Total Qty", "Total Anteil", "Yaprak Umsatz"]
+    for col, h in enumerate(y_hdrs, start=1):
+        _hdr(ws2, HDR_Y, col, h)
+    ws2.row_dimensions[HDR_Y].height = 30
+
+    D_Y = HDR_Y + 1
+    for i, bid in enumerate(branch_ids):
+        bs = branch_stats[bid]
+        row = D_Y + i
+        q120, q150, q180 = bs["yaprak_120"], bs["yaprak_150"], bs["yaprak_180"]
+        qt = q120 + q150 + q180
+        p120 = q120 / qt if qt else 0
+        p150 = q150 / qt if qt else 0
+        p180 = q180 / qt if qt else 0
+        pt_of_total = qt / total_yaprak if total_yaprak else 0
+        yaprak_rev = sum(
+            (vals["revenue"] for name, vals in bs["products"].items()
+             if any(s in name.lower() for s in YAPRAK_SIGNALS)),
+            Decimal("0"),
+        )
+
+        ws2.cell(row=row, column=1, value=branch_names[bid])
+        ws2.cell(row=row, column=2, value=q120)
+        c = ws2.cell(row=row, column=3, value=p120); c.number_format = PCT_FMT
+        ws2.cell(row=row, column=4, value=q150)
+        c = ws2.cell(row=row, column=5, value=p150); c.number_format = PCT_FMT
+        ws2.cell(row=row, column=6, value=q180)
+        c = ws2.cell(row=row, column=7, value=p180); c.number_format = PCT_FMT
+        ws2.cell(row=row, column=8, value=qt)
+        c = ws2.cell(row=row, column=9, value=pt_of_total); c.number_format = PCT_FMT
+        c = ws2.cell(row=row, column=10, value=_m(yaprak_rev)); c.number_format = MONEY_FMT
+        _alt_fill(ws2, row, 10, i)
+
+    TOT_Y = D_Y + len(branch_ids)
+    total_yaprak_rev = sum(
+        (sum(
+            (vals["revenue"] for name, vals in bs["products"].items()
+             if any(s in name.lower() for s in YAPRAK_SIGNALS)),
+            Decimal("0"),
+        ) for bs in branch_stats.values()),
+        Decimal("0"),
+    )
+    p120_t = total_yaprak_120 / total_yaprak if total_yaprak else 0
+    p150_t = total_yaprak_150 / total_yaprak if total_yaprak else 0
+    p180_t = total_yaprak_180 / total_yaprak if total_yaprak else 0
+    ty_vals = [
+        ("TOTAL", None), (total_yaprak_120, None), (p120_t, PCT_FMT),
+        (total_yaprak_150, None), (p150_t, PCT_FMT),
+        (total_yaprak_180, None), (p180_t, PCT_FMT),
+        (total_yaprak, None), (1.0 if total_yaprak else 0, PCT_FMT),
+        (_m(total_yaprak_rev), MONEY_FMT),
+    ]
+    for col, (val, fmt) in enumerate(ty_vals, start=1):
+        c = ws2.cell(row=TOT_Y, column=col, value=val)
+        c.font = Font(bold=True); c.fill = T_FILL
+        if fmt: c.number_format = fmt
+
+    chart_y = BarChart()
+    chart_y.type = "col"; chart_y.grouping = "stacked"
+    chart_y.title = "Yaprak Grössenverteilung pro Standort"
+    chart_y.y_axis.title = "Anzahl"; chart_y.style = 2
+    chart_y.width = 22; chart_y.height = 14
+    chart_y.add_data(Reference(ws2, min_col=2, max_col=2, min_row=HDR_Y, max_row=TOT_Y - 1), titles_from_data=True)
+    chart_y.add_data(Reference(ws2, min_col=4, max_col=4, min_row=HDR_Y, max_row=TOT_Y - 1), titles_from_data=True)
+    chart_y.add_data(Reference(ws2, min_col=6, max_col=6, min_row=HDR_Y, max_row=TOT_Y - 1), titles_from_data=True)
+    chart_y.set_categories(Reference(ws2, min_col=1, min_row=D_Y, max_row=TOT_Y - 1))
+    ws2.add_chart(chart_y, f"A{TOT_Y + 2}")
+
+    for ltr, w in [("A", 16), ("B", 9), ("C", 12), ("D", 9), ("E", 12), ("F", 9), ("G", 12), ("H", 10), ("I", 12), ("J", 16)]:
+        ws2.column_dimensions[ltr].width = w
+
+    # ── Sheet 3: Monthly Trend ────────────────────────────────────────────────
+    ws3 = workbook.create_sheet(title="📅 Monatstrend")
+    ws3.sheet_view.showGridLines = False
+    ws3.page_setup.paperSize = 9; ws3.page_setup.orientation = "landscape"
+
+    ws3["A1"] = "Monatstrend – Umsatz pro Standort (CHF)"
+    ws3["A1"].font = Font(bold=True, size=16, color=GREEN)
+    ws3.merge_cells(f"A1:{get_column_letter(len(branch_ids) + 2)}1")
+    ws3.row_dimensions[1].height = 30
+    ws3["A2"] = date_range_str
+    ws3["A2"].font = Font(italic=True, size=10, color="555555")
+
+    HDR_T = 4
+    t_hdrs = ["Monat"] + [branch_names[bid] for bid in branch_ids] + ["Total"]
+    for col, h in enumerate(t_hdrs, start=1):
+        _hdr(ws3, HDR_T, col, h)
+    ws3.row_dimensions[HDR_T].height = 28
+
+    D_T = HDR_T + 1
+    for i, mk in enumerate(sorted_months):
+        row = D_T + i
+        yr, mn = int(mk[:4]), int(mk[5:7])
+        ws3.cell(row=row, column=1, value=f"{MONTH_DE[mn]} {yr}")
+        month_total = Decimal("0")
+        for j, bid in enumerate(branch_ids):
+            rev = branch_monthly[bid].get(mk, {}).get("revenue", Decimal("0"))
+            month_total += rev
+            c = ws3.cell(row=row, column=j + 2, value=_m(rev)); c.number_format = MONEY_FMT
+        c = ws3.cell(row=row, column=len(branch_ids) + 2, value=_m(month_total))
+        c.number_format = MONEY_FMT; c.font = Font(bold=True)
+        _alt_fill(ws3, row, len(branch_ids) + 2, i)
+
+    TOT_T = D_T + len(sorted_months)
+    ws3.cell(row=TOT_T, column=1, value="TOTAL").font = Font(bold=True)
+    ws3.cell(row=TOT_T, column=1).fill = T_FILL
+    for j, bid in enumerate(branch_ids):
+        c = ws3.cell(row=TOT_T, column=j + 2, value=_m(branch_stats[bid]["revenue"]))
+        c.font = Font(bold=True); c.fill = T_FILL; c.number_format = MONEY_FMT
+    c = ws3.cell(row=TOT_T, column=len(branch_ids) + 2, value=_m(total_revenue))
+    c.font = Font(bold=True); c.fill = T_FILL; c.number_format = MONEY_FMT
+
+    ws3.column_dimensions["A"].width = 18
+    for j in range(len(branch_ids)):
+        ws3.column_dimensions[get_column_letter(j + 2)].width = 16
+    ws3.column_dimensions[get_column_letter(len(branch_ids) + 2)].width = 14
+
+    chart_t = BarChart()
+    chart_t.type = "col"; chart_t.title = "Monatlicher Umsatz pro Standort (CHF)"
+    chart_t.y_axis.title = "CHF"; chart_t.style = 2; chart_t.grouping = "clustered"
+    chart_t.width = 28; chart_t.height = 16
+    for j in range(len(branch_ids)):
+        chart_t.add_data(Reference(ws3, min_col=j + 2, max_col=j + 2, min_row=HDR_T, max_row=TOT_T - 1), titles_from_data=True)
+    chart_t.set_categories(Reference(ws3, min_col=1, min_row=D_T, max_row=TOT_T - 1))
+    ws3.add_chart(chart_t, f"A{TOT_T + 2}")
+
+    # ── Sheet 4: Payment & Devices ────────────────────────────────────────────
+    ws4 = workbook.create_sheet(title="💳 Zahlungen & Geräte")
+    ws4.sheet_view.showGridLines = False
+
+    ws4["A1"] = "Zahlungsmethoden & Gerätenutzung"
+    ws4["A1"].font = Font(bold=True, size=16, color=GREEN)
+    ws4.merge_cells("A1:H1"); ws4.row_dimensions[1].height = 30
+    ws4["A2"] = date_range_str
+    ws4["A2"].font = Font(italic=True, size=10, color="555555")
+
+    ws4.cell(row=4, column=1, value="Zahlungsmethoden pro Standort (CHF)").font = Font(bold=True, size=12, color=GREEN)
+    all_pay_methods = sorted({pm for bs in branch_stats.values() for pm in bs["payment"].keys()})
+    HDR_P = 5
+    for col, h in enumerate(["Standort"] + all_pay_methods + ["Total"], start=1):
+        _hdr(ws4, HDR_P, col, h)
+    ws4.row_dimensions[HDR_P].height = 28
+
+    D_P = HDR_P + 1
+    for i, bid in enumerate(branch_ids):
+        bs = branch_stats[bid]
+        row = D_P + i
+        ws4.cell(row=row, column=1, value=branch_names[bid])
+        total_branch_pay = Decimal("0")
+        for j, pm in enumerate(all_pay_methods):
+            val = bs["payment"].get(pm, Decimal("0"))
+            total_branch_pay += val
+            c = ws4.cell(row=row, column=j + 2, value=_m(val)); c.number_format = MONEY_FMT
+        c = ws4.cell(row=row, column=len(all_pay_methods) + 2, value=_m(total_branch_pay))
+        c.number_format = MONEY_FMT; c.font = Font(bold=True)
+        _alt_fill(ws4, row, len(all_pay_methods) + 2, i)
+
+    TOT_P = D_P + len(branch_ids)
+    ws4.cell(row=TOT_P, column=1, value="TOTAL").font = Font(bold=True)
+    ws4.cell(row=TOT_P, column=1).fill = T_FILL
+    for j, pm in enumerate(all_pay_methods):
+        val = sum(bs["payment"].get(pm, Decimal("0")) for bs in branch_stats.values())
+        c = ws4.cell(row=TOT_P, column=j + 2, value=_m(val))
+        c.font = Font(bold=True); c.fill = T_FILL; c.number_format = MONEY_FMT
+    c = ws4.cell(row=TOT_P, column=len(all_pay_methods) + 2, value=_m(total_revenue))
+    c.font = Font(bold=True); c.fill = T_FILL; c.number_format = MONEY_FMT
+
+    # Device section
+    DEV_SEC = TOT_P + 2
+    ws4.cell(row=DEV_SEC, column=1, value="Gerätenutzung pro Standort (Anzahl Bestellungen)").font = Font(bold=True, size=12, color=GREEN)
+    all_devices = sorted({dev for bs in branch_stats.values() for dev in bs["device"].keys()})
+    HDR_D = DEV_SEC + 1
+    for col, h in enumerate(["Standort"] + all_devices + ["Total"], start=1):
+        _hdr(ws4, HDR_D, col, h)
+
+    D_D = HDR_D + 1
+    for i, bid in enumerate(branch_ids):
+        bs = branch_stats[bid]
+        row = D_D + i
+        ws4.cell(row=row, column=1, value=branch_names[bid])
+        for j, dev in enumerate(all_devices):
+            ws4.cell(row=row, column=j + 2, value=bs["device"].get(dev, 0))
+        ws4.cell(row=row, column=len(all_devices) + 2, value=bs["orders"]).font = Font(bold=True)
+        _alt_fill(ws4, row, len(all_devices) + 2, i)
+
+    TOT_D = D_D + len(branch_ids)
+    ws4.cell(row=TOT_D, column=1, value="TOTAL").font = Font(bold=True)
+    ws4.cell(row=TOT_D, column=1).fill = T_FILL
+    for j, dev in enumerate(all_devices):
+        val = sum(bs["device"].get(dev, 0) for bs in branch_stats.values())
+        c = ws4.cell(row=TOT_D, column=j + 2, value=val)
+        c.font = Font(bold=True); c.fill = T_FILL
+    c = ws4.cell(row=TOT_D, column=len(all_devices) + 2, value=total_orders)
+    c.font = Font(bold=True); c.fill = T_FILL
+
+    ws4.column_dimensions["A"].width = 18
+    for j in range(max(len(all_pay_methods), len(all_devices)) + 2):
+        ws4.column_dimensions[get_column_letter(j + 2)].width = 15
+
+    # ── Sheets 5-9: Per-Branch ────────────────────────────────────────────────
+    for bid in branch_ids:
+        bs = branch_stats[bid]
+        bname = branch_names[bid]
+        ws_b = workbook.create_sheet(title=f"🏪 {bname}")
+        ws_b.sheet_view.showGridLines = False
+
+        ws_b.cell(row=1, column=1, value=f"Mit & Ohne – {bname}").font = Font(bold=True, size=14, color=GREEN)
+        ws_b.merge_cells("A1:D1"); ws_b.row_dimensions[1].height = 28
+        ws_b.cell(row=2, column=1, value=date_range_str).font = Font(italic=True, size=10, color="555555")
+        ws_b.merge_cells("A2:D2")
+
+        n_b = bs["orders"]
+        fo_b = bs["food_orders"]
+        uo_b = bs["upsell_orders"]
+        ur_b = float(Decimal(uo_b) / fo_b if fo_b else Decimal("0"))
+        kpi_line = (
+            f"Bestellungen: {n_b}  |  Umsatz: CHF {_m(bs['revenue']):,.2f}  |  "
+            f"Trinkgeld: CHF {_m(bs['tips']):,.2f}  |  Upsell-Rate: {ur_b:.1%}"
+        )
+        ws_b.cell(row=3, column=1, value=kpi_line).font = Font(size=10, color="333333")
+        ws_b.merge_cells("A3:D3")
+
+        for col, h in enumerate(["Produkt", "Anzahl", "Umsatz (CHF)", "Anteil"], start=1):
+            _hdr(ws_b, 5, col, h)
+        ws_b.row_dimensions[5].height = 22
+
+        products_sorted = sorted(bs["products"].items(), key=lambda x: -x[1]["qty"])
+        total_b_rev = bs["revenue"] if bs["revenue"] > Decimal("0") else Decimal("1")
+        for i, (name, vals) in enumerate(products_sorted):
+            row = 6 + i
+            ws_b.cell(row=row, column=1, value=name)
+            ws_b.cell(row=row, column=2, value=float(vals["qty"]))
+            c = ws_b.cell(row=row, column=3, value=_m(vals["revenue"])); c.number_format = MONEY_FMT
+            c = ws_b.cell(row=row, column=4, value=float(vals["revenue"] / total_b_rev)); c.number_format = PCT_FMT
+            _alt_fill(ws_b, row, 4, i)
+
+        TOT_B = 6 + len(products_sorted)
+        ws_b.cell(row=TOT_B, column=1, value="TOTAL").font = Font(bold=True)
+        ws_b.cell(row=TOT_B, column=1).fill = T_FILL
+        ws_b.cell(row=TOT_B, column=2, value=float(sum(v["qty"] for v in bs["products"].values()))).font = Font(bold=True)
+        ws_b.cell(row=TOT_B, column=2).fill = T_FILL
+        c = ws_b.cell(row=TOT_B, column=3, value=_m(bs["revenue"]))
+        c.font = Font(bold=True); c.fill = T_FILL; c.number_format = MONEY_FMT
+        c = ws_b.cell(row=TOT_B, column=4, value=1.0)
+        c.font = Font(bold=True); c.fill = T_FILL; c.number_format = PCT_FMT
+
+        tip_row = TOT_B + 1
+        TIP_FILL = PatternFill(fill_type="solid", fgColor=TILE_BG_HEX)
+        ws_b.cell(row=tip_row, column=1, value="Trinkgeld").font = Font(bold=True, color=GREEN)
+        ws_b.cell(row=tip_row, column=1).fill = TIP_FILL
+        c = ws_b.cell(row=tip_row, column=3, value=_m(bs["tips"]))
+        c.font = Font(bold=True, color=GREEN); c.number_format = MONEY_FMT; c.fill = TIP_FILL
+
+        q120, q150, q180 = bs["yaprak_120"], bs["yaprak_150"], bs["yaprak_180"]
+        if q120 + q150 + q180 > 0:
+            yr_start = tip_row + 2
+            ws_b.cell(row=yr_start - 1, column=1, value="Yaprak Grössenverteilung").font = Font(bold=True, size=10, color=GREEN)
+            qt_b = q120 + q150 + q180
+            for j, (size, qty) in enumerate([("120g", q120), ("150g", q150), ("180g", q180)]):
+                r = yr_start + j
+                ws_b.cell(row=r, column=1, value=size)
+                ws_b.cell(row=r, column=2, value=qty)
+                c = ws_b.cell(row=r, column=4, value=qty / qt_b if qt_b else 0); c.number_format = PCT_FMT
+                _alt_fill(ws_b, r, 4, j)
+
+        for ltr, w in [("A", 38), ("B", 10), ("C", 16), ("D", 10)]:
+            ws_b.column_dimensions[ltr].width = w
+
+    if not workbook.sheetnames:
+        ws_e = workbook.create_sheet(title="Keine Daten")
+        ws_e.cell(row=1, column=1, value="Keine Bestellungen im gewählten Zeitraum gefunden.")
+
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue(), errors, events
 
 
 def build_accounting_workbook(req: RunRequest) -> Tuple[bytes, List[str], List[ProgressEvent]]:

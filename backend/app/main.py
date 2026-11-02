@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
-from .accounting_export import build_accounting_workbook, build_young_boys_product_workbook, build_young_boys_match_report, build_young_boys_tcpos_export, build_young_boys_season_dashboard, build_burgermeister_export
+from .accounting_export import build_accounting_workbook, build_young_boys_product_workbook, build_young_boys_match_report, build_young_boys_tcpos_export, build_young_boys_season_dashboard, build_burgermeister_export, build_camping_bad_ragaz_season_overview, build_mit_und_ohne_report
 from .csv_export import to_xlsx_bytes_by_branch
 from .curl_parser import parse_curl
 from .customer_health import HealthResults, load_results, run_health_check
@@ -326,6 +326,54 @@ async def young_boys_season_dashboard(req: RunRequest) -> JSONResponse:
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return JSONResponse(content=data)
+
+
+@app.post("/api/mit-und-ohne-report")
+async def mit_und_ohne_report(req: RunRequest) -> Response:
+    try:
+        workbook_bytes, errors, _events = await asyncio.to_thread(build_mit_und_ohne_report, req)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    headers: dict[str, str] = {
+        "Content-Disposition": 'attachment; filename="mit_und_ohne_kpi_report.xlsx"',
+        "Access-Control-Expose-Headers": "Content-Disposition",
+    }
+    if errors:
+        headers["X-Export-Errors"] = "; ".join(errors[:10])
+        headers["X-Export-Error-Count"] = str(len(errors))
+        headers["Access-Control-Expose-Headers"] = (
+            "Content-Disposition, X-Export-Errors, X-Export-Error-Count"
+        )
+    return Response(
+        content=workbook_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers=headers,
+    )
+
+
+@app.post("/api/camping-bad-ragaz-season-overview")
+async def camping_bad_ragaz_season_overview(req: RunRequest) -> Response:
+    try:
+        workbook_bytes, errors, _events = await asyncio.to_thread(build_camping_bad_ragaz_season_overview, req)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    headers: dict[str, str] = {
+        "Content-Disposition": 'attachment; filename="camping_bad_ragaz_saison_overview.xlsx"',
+        "Access-Control-Expose-Headers": "Content-Disposition",
+    }
+    if errors:
+        headers["X-Export-Errors"] = "; ".join(errors[:10])
+        headers["X-Export-Error-Count"] = str(len(errors))
+        headers["Access-Control-Expose-Headers"] = (
+            "Content-Disposition, X-Export-Errors, X-Export-Error-Count"
+        )
+    return Response(
+        content=workbook_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers=headers,
+    )
 
 
 @app.post("/api/vapiano-report")

@@ -1,90 +1,188 @@
-# Alifs Chora Request App
+# OMK Operations Helper
 
-Local internal web app for querying Subway and OM Backoffice GraphQL via a FastAPI proxy and exporting results to CSV.
+Internal tooling for generating operational reports and data exports from the ORDERMONKEY and Subway backoffice systems. The application fetches order data via the respective GraphQL APIs using a session cookie provided at runtime, processes the data server-side, and returns formatted Excel workbooks or structured JSON for display in the browser.
 
-Supports multiple backoffice targets that share the same GraphQL request logic:
-- `Subway` via `https://backoffice.subway.ch/api/gqlquery/v100/graphql`
-- `Ordermonkey` via `https://cms.ordermonkey.com/api/gqlquery/v100/graphql`
+No credentials are stored server-side. The session cookie is passed from the frontend per request and never persisted.
 
-## Structure
+---
 
-- `backend/` FastAPI API proxy
-- `frontend/` React + Vite UI
-- `examples/` example request type config + branch list import
+## Tech Stack
 
-## Requirements
+| Layer | Technology |
+|---|---|
+| Backend | Python 3.12, FastAPI, uvicorn |
+| Frontend | React 18, TypeScript, Vite |
+| Excel generation | openpyxl |
+| Auth (production) | SELISE Blocks IAM |
+| Containerization | Docker, nginx |
 
-- Python 3.10+
-- Node 18+
+---
 
-## Local Run
+## Features
 
-### 1) Backend
+### Reports and Exports
 
-```bash
-cd "/Users/alifchowdhury/Desktop/My Apps/Perosnla dashboard/subway-backoffice-app/backend"
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
+**Accounting Export (XLSX)**
+General-purpose accounting export for multiple clients. Produces one Excel sheet per branch with order-level data including date, order number, totals, discounts, tax, tips, payment method and order type. Supported clients: Kitchen Reunion, LAAX, Pizza Nation, Vapiano, BSC Young Boys, Daddy Food, Crustopia, Burgermeister, Camping Bad Ragaz, Mit & Ohne, Manora, Babus Bakery.
+
+**Burgermeister Export (XLSX)**
+Dedicated export for all Burgermeister branches (currently 14 locations across Switzerland). Produces one sheet per branch, formatted with the Burgermeister brand colors.
+
+**Camping Bad Ragaz Season Overview (XLSX)**
+Multi-sheet season report covering the full OMK operation at Camping Bad Ragaz. Includes monthly overview, upselling analysis, top products, platform comparison (OMK Kiosk/App vs. Lightspeed traditional POS), and per-month product breakdowns. Lightspeed orders are tracked separately rather than excluded, enabling a side-by-side basket-size comparison.
+
+**BSC Young Boys Season Dashboard (React)**
+Interactive in-browser dashboard for the YB stadium operation. Displays season KPIs (total revenue, average match revenue, order count, best/worst match, kiosk vs. app split), a revenue bar chart across all matches, overall top products, and expandable per-match cards with channel split, peak hour, hourly timeline sparkline, box-level revenue breakdown, and match-level top products. Supports DE/EN language toggle. Zero-revenue matches are filtered from charts and worst-match KPI.
+
+**Mit & Ohne KPI Report (XLSX)**
+One-pager style multi-sheet KPI report for the Mit & Ohne operation. Covers revenue per location, product breakdown, Yaprak size breakdown (120g/150g/180g), basket size per location, upsell analysis and drink revenue.
+
+**Vapiano Report**
+Dedicated report view for the Vapiano location.
+
+**Health Dashboard**
+Internal status view showing API reachability and data freshness per configured organisation.
+
+---
+
+## Project Structure
+
+```
+report-fetch/
+  backend/
+    app/
+      main.py               # FastAPI app, all API endpoints
+      accounting_export.py  # All Excel report builders
+      request_types.py      # GraphQL request definitions per backoffice
+      models.py             # Pydantic request/response models
+      tcpos_mapping.py      # TC-POS product mapping helpers
+    .venv/                  # Python virtual environment (not committed)
+  frontend/
+    src/
+      App.tsx               # Main UI, templates, branch definitions
+      YBSeasonDashboard.tsx # YB interactive dashboard component
+      VapianoReport.tsx     # Vapiano report component
+      HealthDashboard.tsx   # Health status component
+      utils/api.ts          # API base URL helper
+      auth/                 # Blocks IAM auth (bypassed in dev mode)
+    .env                    # Local env vars (gitignored, see below)
+  .github/
+    workflows/              # CI/CD via GitHub Actions
+    variables/vars.env      # Non-secret deploy config
+  Dockerfile                # Production container (nginx + static build)
+  nginx.conf                # nginx config for the container
 ```
 
-### 2) Frontend
+---
+
+## Local Development
+
+### Prerequisites
+
+- Python 3.12
+- Node.js 18 or later
+- npm
+
+### Backend
+
+The backend requires a virtual environment. If `.venv` does not exist yet:
 
 ```bash
-cd "/Users/alifchowdhury/Desktop/My Apps/Perosnla dashboard/subway-backoffice-app/frontend"
+cd backend
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+```
+
+Start the dev server with hot reload:
+
+```bash
+C:\_Dev\omk-report-fetch\report-fetch\backend\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+The API is then available at `http://127.0.0.1:8000`. The OpenAPI docs are at `http://127.0.0.1:8000/docs`.
+
+### Frontend
+
+```bash
+cd frontend
 npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`.
+The dev server starts at `http://localhost:5173` and proxies `/api` requests to the backend at `http://127.0.0.1:8000`.
 
-## Core Notes
+No `.env` file is required for local development. In dev mode, the SELISE Blocks authentication is bypassed automatically (`import.meta.env.DEV`). The backend URL defaults to `http://127.0.0.1:8000` if `VITE_API_BASE` is not set.
 
-- The browser **never** calls the Subway endpoint directly. All traffic goes through FastAPI.
-- Choose the target backoffice in the UI before running the request.
-- Cookie is not logged, and is only stored locally if you explicitly enable "Save cookie locally".
-- Curl parser is best-effort for Chrome “Copy as cURL”.
-- CSV export re-runs the request on the backend to generate a full CSV.
+### Environment Variables (production only)
 
-## Request Type Templates
+Create `frontend/.env` for production builds:
 
-- Use placeholders in GraphQL templates or raw JSON body:
-  - `{{ORG_ID}}`
-  - `{{BRANCH_UUID}}`
-  - `{{PAGE_NUMBER}}`
-  - `{{PAGE_SIZE}}`
-  - `{{START_DATE}}`
-  - `{{END_DATE}}`
+```
+VITE_BLOCKS_API_URL=https://api.seliseblocks.com
+VITE_X_BLOCKS_KEY=<blocks-tenant-key>
+VITE_PROJECT_SLUG=<blocks-project-slug>
+VITE_API_BASE=<backend-url>
+```
 
-## Adding a New Request Type
+This file is gitignored and must never be committed.
 
-1. Duplicate one of the request type configs in the UI.
-2. Set a `queryTemplate` or `rawJsonBody`.
-3. Add `mappingJson` to map columns to paths (e.g. `OrderProducts[0].Name`).
-4. Enter `csvSchema` if you need a strict column order.
+---
 
-## Custom cURL / HTTP Export
+## How it Works
 
-- Use the `Custom HTTP / cURL` request type for arbitrary JSON endpoints.
-- Paste a full cURL, click `Parse curl`, then review the URL, method, headers, and body.
-- Optionally set `responsePath` when the rows live inside a nested property such as `data.items`.
-- Nested JSON is flattened automatically for CSV export.
-- The same placeholders work in custom mode: `{{ORG_ID}}`, `{{BRANCH_UUID}}`, `{{PAGE_NUMBER}}`, `{{PAGE_SIZE}}`, `{{START_DATE}}`, `{{END_DATE}}`.
+1. The user selects a template (client + date range) in the browser.
+2. The frontend sends a POST request to the relevant `/api/*` endpoint with the session cookie from the backoffice (pasted manually by the user), the organisation ID, branch UUIDs, and date range.
+3. The FastAPI backend issues paginated GraphQL requests to the backoffice API, aggregates the results, and builds an Excel workbook or JSON response.
+4. For Excel endpoints the browser receives the file as an attachment and triggers a download. For dashboard endpoints the JSON is rendered directly in the browser.
 
-## Example Files
+The session cookie is the user's own active backoffice session. It is used once per request and is not stored anywhere on the server.
 
-- Example request type: `examples/refunded_products_request_type.json`
-- Example branch list: `examples/branches.txt`
+---
 
-## Security
+## Adding a New Client Template
 
-- Cookie is only kept in memory for requests.
-- Cookie is not sent back to the frontend in responses.
-- No secrets are hardcoded.
+**Backend (`backend/app/accounting_export.py`):**
 
-## Troubleshooting
+```python
+MY_CLIENT_BRANCHES = {
+    "branch-uuid-no-dashes": "Branch Name",
+}
+# Add to BRANCH_LABELS spread:
+BRANCH_LABELS = {..., **MY_CLIENT_BRANCHES}
+# Add to ORG_LABELS:
+ORG_LABELS = {..., "org-uuid-with-dashes": "Client Name"}
+```
 
-- 401/403 indicates missing or expired cookie.
-- Non‑JSON responses show a snippet in error messages.
-- If a single branch fails, results for other branches continue.
+**Frontend (`frontend/src/App.tsx`):**
+
+```typescript
+const MY_CLIENT_BRANCHES = [
+  { id: "branch-uuid", name: "Branch Name" },
+] as const;
+
+// Add to BRANCH_NAME_BY_ID spread
+// Add to TEMPLATES array:
+{
+  id: "my_client",
+  name: "Client Name",
+  backofficeId: "ordermonkey" as BackofficeId,
+  orgId: "org-uuid-with-dashes",
+  branches: MY_CLIENT_BRANCHES.map((b) => normalizeBranchId(b.id)),
+},
+```
+
+---
+
+## Production Deployment
+
+The application is deployed as a Docker container via GitHub Actions to SELISE Blocks Cloud (Azure AKS). The frontend is built as a static bundle served by nginx; the backend runs as a separate service.
+
+Deployment is triggered by pushing to the `prod` branch. See `.github/workflows/` for the pipeline definition.
+
+---
+
+## Security Notes
+
+- Session cookies are passed as request body parameters and are never logged or stored.
+- The `.gitignore` excludes `.env`, `orgs.json`, `health_results.json`, `*.log`, and any debug scripts that may contain credentials.
+- Branch UUIDs and organisation IDs are hardcoded in the source. These are internal identifiers and are not credentials, but the repository should remain private to avoid exposing the client list.
