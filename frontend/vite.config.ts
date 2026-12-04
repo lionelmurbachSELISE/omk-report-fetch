@@ -9,7 +9,7 @@ export default defineConfig({
     // (CSV / accounting export) reach the FastAPI backend in dev too.
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8000",
+        target: "http://127.0.0.1:8001",
         changeOrigin: true,
         // Accounting/CSV exports fan out over many branches and pages and can
         // run long for large date ranges (2+ months × 5 branches = 10+ min).

@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
-from .accounting_export import build_accounting_workbook, build_young_boys_product_workbook, build_young_boys_match_report, build_young_boys_tcpos_export, build_young_boys_season_dashboard, build_burgermeister_export, build_camping_bad_ragaz_season_overview, build_mit_und_ohne_report
+from .accounting_export import build_accounting_workbook, build_young_boys_product_workbook, build_young_boys_match_report, build_young_boys_tcpos_export, build_young_boys_season_dashboard, build_young_boys_combo_dashboard, build_burgermeister_export, build_camping_bad_ragaz_season_overview, build_mit_und_ohne_report, build_no_junk_modifier_data, build_no_junk_modifier_excel, build_leopold_dashboard
 from .csv_export import to_xlsx_bytes_by_branch
 from .curl_parser import parse_curl
 from .customer_health import HealthResults, load_results, run_health_check
@@ -76,7 +76,7 @@ app.add_middleware(
 
 @app.get("/api/health")
 async def health() -> dict:
-    return {"status": "ok"}
+    return {"status": "ok", "v": "mit-und-ohne-fix-v2"}
 
 
 @app.get("/api/customer-health/results", response_model=HealthResults)
@@ -328,6 +328,15 @@ async def young_boys_season_dashboard(req: RunRequest) -> JSONResponse:
     return JSONResponse(content=data)
 
 
+@app.post("/api/young-boys-combo-dashboard")
+async def young_boys_combo_dashboard(req: RunRequest) -> JSONResponse:
+    try:
+        data = await asyncio.to_thread(build_young_boys_combo_dashboard, req)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return JSONResponse(content=data)
+
+
 @app.post("/api/mit-und-ohne-report")
 async def mit_und_ohne_report(req: RunRequest) -> Response:
     try:
@@ -337,6 +346,44 @@ async def mit_und_ohne_report(req: RunRequest) -> Response:
 
     headers: dict[str, str] = {
         "Content-Disposition": 'attachment; filename="mit_und_ohne_kpi_report.xlsx"',
+        "Access-Control-Expose-Headers": "Content-Disposition",
+    }
+    if errors:
+        headers["X-Export-Errors"] = "; ".join(errors[:10])
+        headers["X-Export-Error-Count"] = str(len(errors))
+        headers["Access-Control-Expose-Headers"] = (
+            "Content-Disposition, X-Export-Errors, X-Export-Error-Count"
+        )
+    return Response(
+        content=workbook_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers=headers,
+    )
+
+
+@app.post("/api/no-junk-modifier-dashboard")
+async def no_junk_modifier_dashboard(req: RunRequest) -> JSONResponse:
+    try:
+        data = await asyncio.to_thread(build_no_junk_modifier_data, req)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    import logging as _log
+    _log.getLogger("main").info(
+        "modifier-dashboard: orgId=%s client_name=%s per_branch_count=%d",
+        req.orgId, data.get("client_name"), len(data.get("per_branch", []))
+    )
+    return JSONResponse(content=data)
+
+
+@app.post("/api/no-junk-modifier-export")
+async def no_junk_modifier_export(req: RunRequest) -> Response:
+    try:
+        workbook_bytes, client_name, errors, _events = await asyncio.to_thread(build_no_junk_modifier_excel, req)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    safe_name = client_name.lower().replace(" ", "_").replace("&", "und").replace("/", "_")
+    headers: dict[str, str] = {
+        "Content-Disposition": f'attachment; filename="{safe_name}_modifier_report.xlsx"',
         "Access-Control-Expose-Headers": "Content-Disposition",
     }
     if errors:
@@ -560,3 +607,87 @@ async def omk_pay_kpi_debug_settlements(body: dict) -> dict:
         "organization": org_config.name,
         "try_json": None,
     } | ({"try_json": resp.json()} if resp.text else {})
+
+
+@app.post("/api/leopold-dashboard")
+async def leopold_dashboard(req: RunRequest) -> JSONResponse:
+    try:
+        data = await asyncio.to_thread(build_leopold_dashboard, req)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return JSONResponse(content=data)
+
+
+@app.post("/api/debug/device-types")
+async def debug_device_types(body: dict) -> dict:
+    """Scan orders across many pages and return all unique DeviceType values."""
+    import httpx as _httpx
+
+    cookie = (body.get("cookie") or "").strip()
+    org_id = body.get("orgId", "bb44c6a1-4b47-465d-8ba1-bedf3e8ce7af")
+    branch_id = body.get("branchId", "a76cb62be17d48d18926c58316da7707")
+    max_pages = int(body.get("maxPages", 30))
+    page_size = int(body.get("pageSize", 100))
+
+    headers = {
+        "accept": "application/json, text/plain, */*",
+        "content-type": "application/json",
+        "user-agent": "Mozilla/5.0",
+        "origin": "https://cms.ordermonkey.com",
+        "referer": "https://cms.ordermonkey.com/",
+        "cookie": cookie,
+    }
+
+    url = "https://cms.ordermonkey.com/api/gqlquery/v100/graphql"
+    device_type_counts: dict = {}
+    total_orders = 0
+    errors_list = []
+
+    gql_filter = f"{{'BranchUUID': '{branch_id}'}}"
+
+    from .service import _refresh_access_token
+
+    with _httpx.Client(timeout=60) as client:
+        cookie = _refresh_access_token(cookie, client)
+
+        for page in range(1, max_pages + 1):
+            query = (
+                f"query findData {{ PlOrders(Model: {{PageNumber: {page}, Filter: \"{gql_filter}\", "
+                f"Sort: \"{{CreateDate: -1}}\", PageSize: {page_size}}}) "
+                f"{{ Data {{ ItemId Device {{ DeviceType }} }} TotalCount Success ErrorMessage }} }}"
+            )
+            payload = {"operationName": "", "variables": {}, "query": query}
+            try:
+                resp = client.post(url, headers=headers, json=payload)
+                if resp.status_code in (401, 403):
+                    errors_list.append(f"Page {page}: HTTP {resp.status_code} — unauthorized")
+                    break
+                resp.raise_for_status()
+                data = resp.json()
+            except Exception as e:
+                errors_list.append(f"Page {page}: {e}")
+                break
+
+            orders_data = (data.get("data") or {}).get("PlOrders") or {}
+            if not orders_data.get("Success"):
+                errors_list.append(f"Page {page}: {orders_data.get('ErrorMessage')}")
+                break
+
+            items = orders_data.get("Data") or []
+            if not items:
+                break
+
+            for item in items:
+                dt = (item.get("Device") or {}).get("DeviceType") or "null/missing"
+                device_type_counts[dt] = device_type_counts.get(dt, 0) + 1
+                total_orders += 1
+
+            total_count = orders_data.get("TotalCount", 0)
+            if total_orders >= total_count:
+                break
+
+    return {
+        "device_type_counts": device_type_counts,
+        "total_orders_scanned": total_orders,
+        "errors": errors_list,
+    }

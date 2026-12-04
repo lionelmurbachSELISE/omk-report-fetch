@@ -66,6 +66,10 @@ DADDY_FOOD_BRANCHES = {
     "0092f94414d0472397042367d60d36ca": "Daddy Food",
 }
 
+LEOPOLD_SAAS_BRANCHES = {
+    "a76cb62be17d48d18926c58316da7707": "Leopold, Saas",
+}
+
 CRUSTOPIA_BRANCHES = {
     "c7011d48887d44948fd973e7bf119e71": "Crustopia KLG",
 }
@@ -91,6 +95,10 @@ BABUS_BAKERY_BRANCHES = {
     "7a7ecfe31543426481953583b483a157": "Löwenstrasse",
 }
 
+NO_JUNK_BRANCHES = {
+    "31dd93ee3a404d7f96f5eaa49ff78e8f": "No Junk",
+}
+
 BURGERMEISTER_BRANCHES = {
     "1d470650037549598bfcd7030248ca20": "BM Kaserne",
     "e35ed51974f8463ab2a2f408fcd72151": "BM Altstetten",
@@ -109,7 +117,7 @@ BURGERMEISTER_BRANCHES = {
 }
 
 # Combined lookup across all orgs that support the accounting export.
-BRANCH_LABELS = {**KITCHEN_REUNION_BRANCHES, **LAAX_BRANCHES, **PIZZA_NATION_BRANCHES, **VAPIANO_BRANCHES, **BSC_YOUNG_BOYS_BRANCHES, **DADDY_FOOD_BRANCHES, **CRUSTOPIA_BRANCHES, **BURGERMEISTER_BRANCHES, **CAMPING_BAD_RAGAZ_BRANCHES, **MIT_UND_OHNE_BRANCHES, **MANORA_BRANCHES, **BABUS_BAKERY_BRANCHES}
+BRANCH_LABELS = {**KITCHEN_REUNION_BRANCHES, **LAAX_BRANCHES, **PIZZA_NATION_BRANCHES, **VAPIANO_BRANCHES, **BSC_YOUNG_BOYS_BRANCHES, **DADDY_FOOD_BRANCHES, **CRUSTOPIA_BRANCHES, **BURGERMEISTER_BRANCHES, **CAMPING_BAD_RAGAZ_BRANCHES, **MIT_UND_OHNE_BRANCHES, **MANORA_BRANCHES, **BABUS_BAKERY_BRANCHES, **NO_JUNK_BRANCHES, **LEOPOLD_SAAS_BRANCHES}
 
 # Maps an organization id (as sent in the run request) to a human-readable
 # label used in the summary sheet title.
@@ -125,6 +133,8 @@ ORG_LABELS = {
     "78bfd85d-c01b-4bd0-8fb5-b1818e3280b6": "Mit & Ohne",
     "5d30f903-aac6-4b71-b166-2f95f0615c0f": "Manora",
     "d733c81e-408d-4ac4-a5e6-1c04e1744918": "Babus Bakery",
+    "924dfe61-770d-4271-9079-3b323dc2e1a0": "No Junk",
+    "bb44c6a1-4b47-465d-8ba1-bedf3e8ce7af": "Leopold, Saas",
 }
 
 ACCOUNTING_QUERY_TEMPLATE = """query findData {
@@ -244,7 +254,8 @@ def _modifier_total(product: Dict[str, Any]) -> Decimal:
     for modifier in modifiers:
         if not isinstance(modifier, dict):
             continue
-        total += _decimal(modifier.get("Price")) * _decimal(modifier.get("Quantity"))
+        qty = modifier.get("Quantity")
+        total += _decimal(modifier.get("Price")) * (_decimal(qty) if qty not in (None, "") else Decimal("1"))
     return total
 
 
@@ -703,7 +714,7 @@ def build_young_boys_product_workbook(req: RunRequest) -> Tuple[bytes, List[str]
 
 
 def build_young_boys_tcpos_export(req: RunRequest) -> Tuple[bytes, List[str], List[ProgressEvent]]:
-    from .tcpos_mapping import lookup_tcpos
+    from .tcpos_mapping import lookup_tcpos, lookup_combo_article
 
     # BOX -> Profit Center
     BOX_TO_PC = {
@@ -746,9 +757,36 @@ def build_young_boys_tcpos_export(req: RunRequest) -> Tuple[bytes, List[str], Li
             if not name_de or qty <= 0:
                 continue
 
-            nr, tcpos_bez = lookup_tcpos(name_de)
-            if nr is None:
-                unmapped.add(name_de)
+            line_rev = _decimal(product.get("UnitPrice")) * qty + _modifier_total(product)
+
+            # Combo products: map via food modifier to a dedicated combo article number.
+            if "combo" in name_de.lower():
+                nr = None
+                tcpos_bez = None
+                for mod in (product.get("OrderProductModifiers") or []):
+                    mod_name = _parse_modifier_name(str(mod.get("Name") or ""))
+                    if not mod_name:
+                        continue
+                    c_nr, c_bez = lookup_combo_article(mod_name)
+                    if c_nr:
+                        nr, tcpos_bez = c_nr, c_bez
+                        break
+                if nr is None:
+                    unmapped.add(name_de)
+                if line_rev <= Decimal("0"):
+                    mod_info = "; ".join(
+                        f"{_parse_modifier_name(str(m.get('Name') or '')) or '?'} @{m.get('Price', '?')}"
+                        for m in (product.get("OrderProductModifiers") or [])
+                    ) or "keine Modifier"
+                    errors.append(
+                        f"⚠ Combo ohne Preis – {branch_name} | Order {item_id} | "
+                        f"{name_de} ×{int(qty)} | UnitPrice={product.get('UnitPrice') or 0} | "
+                        f"Modifier: {mod_info}"
+                    )
+            else:
+                nr, tcpos_bez = lookup_tcpos(name_de)
+                if nr is None:
+                    unmapped.add(name_de)
 
             # Aggregate by artikel_nr when available, else fall back to omk name
             agg_key = nr if nr else f"__unmapped__{name_de}"
@@ -757,7 +795,7 @@ def build_young_boys_tcpos_export(req: RunRequest) -> Tuple[bytes, List[str], Li
                 {"nr": nr or "", "bez": tcpos_bez or name_de, "qty": Decimal("0"), "revenue": Decimal("0")},
             )
             agg["qty"] += qty
-            agg["revenue"] += _decimal(product.get("UnitPrice")) * qty
+            agg["revenue"] += line_rev
 
     if unmapped:
         errors.append("Kein TCPOS-Mapping gefunden für: " + ", ".join(sorted(unmapped)))
@@ -803,6 +841,92 @@ def build_young_boys_tcpos_export(req: RunRequest) -> Tuple[bytes, List[str], Li
     output = BytesIO()
     workbook.save(output)
     return output.getvalue(), errors, events
+
+
+def build_young_boys_combo_dashboard(req: RunRequest) -> Dict[str, Any]:
+    """Analyse Combo-Deal Modifier-Auswahl (Food + Getränk) pro Box für BSC Young Boys."""
+    from .tcpos_mapping import lookup_tcpos
+
+    def _classify(mod_name: str) -> str:
+        nr, _ = lookup_tcpos(mod_name)
+        if nr is None:
+            return "other"
+        prefix = nr[:3]
+        if prefix == "010":
+            return "food"
+        if prefix in ("020", "030", "040"):
+            return "drink"
+        return "other"
+
+    def _rank(counts: Dict[str, int], total: int) -> list:
+        return sorted(
+            [{"name": k, "count": v, "pct": round(v / total * 100, 1) if total else 0.0}
+             for k, v in counts.items()],
+            key=lambda x: -x["count"],
+        )
+
+    orders, _events, errors = fetch_accounting_orders(req)
+    orders = _deduplicate_retry_orders(orders)
+
+    # Per-branch buckets: branch_name -> {total, food: {}, drink: {}}
+    branch_data: Dict[str, Dict] = {}
+    for b in BSC_YOUNG_BOYS_BRANCHES.values():
+        branch_data[b] = {"total_combos": 0, "food": {}, "drink": {}}
+
+    seen: set = set()
+    total_combos = 0
+
+    for order in orders:
+        item_id = str(order.get("ItemId") or "")
+        if not item_id or item_id in seen:
+            continue
+        seen.add(item_id)
+
+        queried_branch_id = str(order.get("_queried_branch") or order.get("BranchUUID") or "")
+        branch_name = _branch_label(queried_branch_id)
+        bucket = branch_data.get(branch_name)
+
+        for product in (order.get("OrderProducts") or []):
+            if not isinstance(product, dict):
+                continue
+            name_de = _extract_de_name(product.get("Name") or "")
+            if "combo" not in name_de.lower():
+                continue
+            prod_qty = int(_decimal(product.get("Quantity") or 1))
+            total_combos += prod_qty
+            if bucket is not None:
+                bucket["total_combos"] += prod_qty
+
+            for mod in (product.get("OrderProductModifiers") or []):
+                if not isinstance(mod, dict):
+                    continue
+                mod_name = _parse_modifier_name(str(mod.get("Name") or ""))
+                if not mod_name:
+                    continue
+                cat = _classify(mod_name)
+                if bucket is not None:
+                    if cat == "food":
+                        bucket["food"][mod_name] = bucket["food"].get(mod_name, 0) + prod_qty
+                    elif cat == "drink":
+                        bucket["drink"][mod_name] = bucket["drink"].get(mod_name, 0) + prod_qty
+
+    per_box = []
+    for branch_name in BSC_YOUNG_BOYS_BRANCHES.values():
+        b = branch_data[branch_name]
+        total = b["total_combos"]
+        per_box.append({
+            "box": branch_name,
+            "total_combos": total,
+            "food": _rank(b["food"], total),
+            "drink": _rank(b["drink"], total),
+        })
+
+    return {
+        "total_combos": total_combos,
+        "per_box": per_box,
+        "errors": errors,
+        "period": {"start": req.startDate, "end": req.endDate},
+    }
 
 
 _YB_UPSELL_KEYWORDS = ("mandelbärli", "ybächer")
@@ -2878,3 +3002,461 @@ def build_burgermeister_export(req: RunRequest) -> Tuple[bytes, List[str], List[
     bm_output = BytesIO()
     wb.save(bm_output)
     return bm_output.getvalue(), errors, events
+
+# ─── No Junk Modifier Report ──────────────────────────────────────────────────
+
+def _parse_modifier_name(raw: str) -> str:
+    """Extract display name from a modifier Name field (JSON or plain string)."""
+    import json as _json
+    raw = (raw or "").strip()
+    try:
+        parsed = _json.loads(raw)
+        if isinstance(parsed, dict):
+            for lang in ("de", "en", "fr", "it"):
+                v = parsed.get(lang, "")
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+            for v in parsed.values():
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+    except Exception:
+        pass
+    return raw
+
+
+def _aggregate_modifier_stats(orders: list) -> Dict[str, Any]:
+    """Aggregate modifier statistics for a list of (already-deduplicated) orders."""
+    mod_stats: Dict[str, Dict] = {}
+    prod_stats: Dict[str, Dict] = {}
+    total_order_ids: set = set()
+    orders_with_mod_ids: set = set()
+
+    for order in orders:
+        item_id = str(order.get("ItemId") or "")
+        if not item_id:
+            continue
+        total_order_ids.add(item_id)
+
+        order_has_modifier = False
+        for product in (order.get("OrderProducts") or []):
+            if not isinstance(product, dict):
+                continue
+            unit_price = _decimal(product.get("UnitPrice"))
+            if unit_price <= Decimal("0"):
+                continue
+            product_name = _extract_de_name(product.get("Name") or "")
+            if not product_name:
+                continue
+
+            if product_name not in prod_stats:
+                prod_stats[product_name] = {"order_ids": set(), "modifiers": {}}
+            prod_stats[product_name]["order_ids"].add(item_id)
+
+            for mod in (product.get("OrderProductModifiers") or []):
+                if not isinstance(mod, dict):
+                    continue
+                mod_name = _parse_modifier_name(str(mod.get("Name") or ""))
+                if not mod_name:
+                    continue
+                mod_rev = _decimal(mod.get("Price") or 0) * _decimal(mod.get("Quantity") or 1)
+
+                if mod_name not in mod_stats:
+                    mod_stats[mod_name] = {
+                        "count": 0, "revenue": Decimal("0"),
+                        "order_ids": set(), "products": set(),
+                    }
+                mod_stats[mod_name]["count"] += 1
+                mod_stats[mod_name]["revenue"] += mod_rev
+                mod_stats[mod_name]["order_ids"].add(item_id)
+                mod_stats[mod_name]["products"].add(product_name)
+                order_has_modifier = True
+
+                pm = prod_stats[product_name]["modifiers"]
+                if mod_name not in pm:
+                    pm[mod_name] = {"count": 0, "revenue": Decimal("0")}
+                pm[mod_name]["count"] += 1
+                pm[mod_name]["revenue"] += mod_rev
+
+        if order_has_modifier:
+            orders_with_mod_ids.add(item_id)
+
+    total_orders = len(total_order_ids)
+    paid_rev = sum(
+        (s["revenue"] for s in mod_stats.values() if s["revenue"] > Decimal("0")),
+        Decimal("0"),
+    )
+
+    return {
+        "modifier_overview": sorted(
+            [
+                {
+                    "name": name,
+                    "count": s["count"],
+                    "revenue": float(_money(s["revenue"])),
+                    "order_count": len(s["order_ids"]),
+                    "order_share_pct": round(len(s["order_ids"]) / total_orders * 100, 1) if total_orders else 0.0,
+                    "products": sorted(s["products"]),
+                }
+                for name, s in mod_stats.items()
+            ],
+            key=lambda x: -x["count"],
+        ),
+        "product_matrix": sorted(
+            [
+                {
+                    "product": name,
+                    "total_orders": len(s["order_ids"]),
+                    "modifiers": sorted(
+                        [
+                            {
+                                "name": mn,
+                                "count": mv["count"],
+                                "pct": round(mv["count"] / len(s["order_ids"]) * 100, 1) if s["order_ids"] else 0.0,
+                                "revenue": float(_money(mv["revenue"])),
+                            }
+                            for mn, mv in s["modifiers"].items()
+                        ],
+                        key=lambda x: -x["count"],
+                    ),
+                }
+                for name, s in prod_stats.items()
+            ],
+            key=lambda x: -x["total_orders"],
+        ),
+        "summary": {
+            "total_orders": total_orders,
+            "orders_with_modifiers": len(orders_with_mod_ids),
+            "modifier_rate_pct": round(len(orders_with_mod_ids) / total_orders * 100, 1) if total_orders else 0.0,
+            "unique_modifiers": len(mod_stats),
+            "paid_revenue": float(_money(paid_rev)),
+        },
+    }
+
+
+def build_no_junk_modifier_data(req: RunRequest) -> Dict[str, Any]:
+    """Fetch orders for No Junk and aggregate modifier statistics (overall + per branch)."""
+    orders, _events, errors = fetch_accounting_orders(req)
+    orders = _deduplicate_retry_orders(orders)
+
+    # Deduplicate by ItemId across all branches
+    seen: set = set()
+    unique_orders: list = []
+    for order in orders:
+        item_id = str(order.get("ItemId") or "")
+        if item_id and item_id not in seen:
+            seen.add(item_id)
+            unique_orders.append(order)
+
+    overall = _aggregate_modifier_stats(unique_orders)
+
+    # Group by queried branch for per-branch sheets
+    branch_groups: Dict[str, list] = {}
+    for order in unique_orders:
+        bid = str(order.get("_queried_branch") or order.get("BranchUUID") or "unknown")
+        branch_groups.setdefault(bid, []).append(order)
+
+    per_branch = []
+    for bid, b_orders in sorted(branch_groups.items()):
+        b_stats = _aggregate_modifier_stats(b_orders)
+        per_branch.append({
+            "branch_id": bid,
+            "branch_name": _branch_label(bid),
+            **b_stats,
+        })
+
+    return {
+        **overall,
+        "per_branch": per_branch,
+        "client_name": _org_label(req.orgId),
+        "errors": errors,
+        "period": {"start": req.startDate, "end": req.endDate},
+    }
+
+
+def build_no_junk_modifier_excel(req: RunRequest) -> Tuple[bytes, str, List[str], List[ProgressEvent]]:
+    """Build a multi-sheet Excel workbook from the modifier data."""
+    data = build_no_junk_modifier_data(req)
+    client_name = data["client_name"]
+    errors = data["errors"]
+
+    wb = Workbook()
+
+    RED       = "E3051B"
+    WHITE     = "FFFFFF"
+    H_FONT    = Font(bold=True, color=WHITE, size=10)
+    H_FILL    = PatternFill(fill_type="solid", fgColor=RED)
+    ALT       = PatternFill(fill_type="solid", fgColor="FFF8F8")
+    T_FILL    = PatternFill(fill_type="solid", fgColor="FECACA")
+    MONEY_FMT = "#,##0.00"
+    PCT_FMT   = "0.0"
+
+    # Sheet 1: Modifier Ubersicht
+    ws1 = wb.active
+    ws1.title = "Modifier Uebersicht"
+
+    s = data["summary"]
+    ws1.cell(row=1, column=1, value=f"{client_name} - Modifier Report").font = Font(bold=True, size=14, color=RED)
+    ws1.cell(row=2, column=1, value=f"Zeitraum: {data['period']['start']} - {data['period']['end']}").font = Font(size=9, color="888888")
+    ws1.cell(row=3, column=1, value=(
+        f"Total Bestellungen: {s['total_orders']}  |  Mit Modifiern: {s['orders_with_modifiers']}"
+        f"  |  Modifier-Rate: {s['modifier_rate_pct']}%  |  Unique Modifier: {s['unique_modifiers']}"
+        f"  |  Paid Revenue: CHF {s['paid_revenue']:,.2f}"
+    )).font = Font(size=9, color="888888")
+
+    hdr1 = ["Modifier", "Anzahl", "In Bestellungen", "Bestellungs-Anteil %", "Umsatz (CHF)", "Produkte"]
+    for col, h in enumerate(hdr1, start=1):
+        c = ws1.cell(row=5, column=col, value=h)
+        c.font = H_FONT
+        c.fill = H_FILL
+        c.alignment = Alignment(horizontal="center")
+
+    for i, row_data in enumerate(data["modifier_overview"]):
+        row = 6 + i
+        fill = ALT if i % 2 == 0 else None
+        vals = [
+            row_data["name"],
+            row_data["count"],
+            row_data["order_count"],
+            row_data["order_share_pct"],
+            row_data["revenue"],
+            ", ".join(row_data["products"]),
+        ]
+        for col, val in enumerate(vals, start=1):
+            c = ws1.cell(row=row, column=col, value=val)
+            if fill:
+                c.fill = fill
+            if col == 5:
+                c.number_format = MONEY_FMT
+
+    tot_row = 6 + len(data["modifier_overview"])
+    for col, val in enumerate(
+        ["TOTAL", sum(r["count"] for r in data["modifier_overview"]), "", "", s["paid_revenue"], ""],
+        start=1,
+    ):
+        c = ws1.cell(row=tot_row, column=col, value=val)
+        c.font = Font(bold=True)
+        c.fill = T_FILL
+        if col == 5:
+            c.number_format = MONEY_FMT
+
+    for col_letter, width in [("A", 30), ("B", 10), ("C", 18), ("D", 22), ("E", 16), ("F", 50)]:
+        ws1.column_dimensions[col_letter].width = width
+
+    # Sheet 2: Produkt x Modifier Matrix
+    ws2 = wb.create_sheet("Produkt x Modifier")
+    ws2.cell(row=1, column=1, value="No Junk - Produkt x Modifier Matrix").font = Font(bold=True, size=14, color=RED)
+    ws2.cell(row=2, column=1, value=f"Zeitraum: {data['period']['start']} - {data['period']['end']}").font = Font(size=9, color="888888")
+
+    hdr2 = ["Produkt", "Total Bestellungen", "Modifier", "Anzahl", "Anteil %", "Umsatz (CHF)"]
+    for col, h in enumerate(hdr2, start=1):
+        c = ws2.cell(row=4, column=col, value=h)
+        c.font = H_FONT
+        c.fill = H_FILL
+        c.alignment = Alignment(horizontal="center")
+
+    row = 5
+    for prod in data["product_matrix"]:
+        first = True
+        for mod in prod["modifiers"]:
+            fill = ALT if row % 2 == 0 else None
+            ws2.cell(row=row, column=1, value=prod["product"] if first else "").font = Font(bold=True) if first else Font()
+            ws2.cell(row=row, column=2, value=prod["total_orders"] if first else "")
+            ws2.cell(row=row, column=3, value=mod["name"])
+            ws2.cell(row=row, column=4, value=mod["count"])
+            c5 = ws2.cell(row=row, column=5, value=mod["pct"])
+            c5.number_format = PCT_FMT
+            c6 = ws2.cell(row=row, column=6, value=mod["revenue"])
+            c6.number_format = MONEY_FMT
+            if fill:
+                for col in range(1, 7):
+                    ws2.cell(row=row, column=col).fill = fill
+            first = False
+            row += 1
+        row += 1
+
+    for col_letter, width in [("A", 28), ("B", 18), ("C", 30), ("D", 10), ("E", 12), ("F", 16)]:
+        ws2.column_dimensions[col_letter].width = width
+
+    # Sheets 3+: one sheet per branch
+    for branch in data.get("per_branch", []):
+        # Excel sheet names max 31 chars
+        sheet_name = branch["branch_name"][:31] or branch["branch_id"][:31]
+        wsb = wb.create_sheet(sheet_name)
+
+        bs = branch["summary"]
+        wsb.cell(row=1, column=1, value=f"{client_name} — {branch['branch_name']}").font = Font(bold=True, size=14, color=RED)
+        wsb.cell(row=2, column=1, value=f"Zeitraum: {data['period']['start']} - {data['period']['end']}").font = Font(size=9, color="888888")
+        wsb.cell(row=3, column=1, value=(
+            f"Total Bestellungen: {bs['total_orders']}  |  Mit Modifiern: {bs['orders_with_modifiers']}"
+            f"  |  Modifier-Rate: {bs['modifier_rate_pct']}%  |  Unique Modifier: {bs['unique_modifiers']}"
+            f"  |  Paid Revenue: CHF {bs['paid_revenue']:,.2f}"
+        )).font = Font(size=9, color="888888")
+
+        for col, h in enumerate(hdr1, start=1):
+            c = wsb.cell(row=5, column=col, value=h)
+            c.font = H_FONT
+            c.fill = H_FILL
+            c.alignment = Alignment(horizontal="center")
+
+        for i, row_data in enumerate(branch["modifier_overview"]):
+            row = 6 + i
+            fill = ALT if i % 2 == 0 else None
+            vals = [
+                row_data["name"],
+                row_data["count"],
+                row_data["order_count"],
+                row_data["order_share_pct"],
+                row_data["revenue"],
+                ", ".join(row_data["products"]),
+            ]
+            for col, val in enumerate(vals, start=1):
+                c = wsb.cell(row=row, column=col, value=val)
+                if fill:
+                    c.fill = fill
+                if col == 5:
+                    c.number_format = MONEY_FMT
+
+        tot_row = 6 + len(branch["modifier_overview"])
+        for col, val in enumerate(
+            ["TOTAL", sum(r["count"] for r in branch["modifier_overview"]), "", "", bs["paid_revenue"], ""],
+            start=1,
+        ):
+            c = wsb.cell(row=tot_row, column=col, value=val)
+            c.font = Font(bold=True)
+            c.fill = T_FILL
+            if col == 5:
+                c.number_format = MONEY_FMT
+
+        for col_letter, width in [("A", 30), ("B", 10), ("C", 18), ("D", 22), ("E", 16), ("F", 50)]:
+            wsb.column_dimensions[col_letter].width = width
+
+    output = BytesIO()
+    wb.save(output)
+    return output.getvalue(), client_name, errors, []
+
+
+def build_leopold_dashboard(req: RunRequest) -> Dict[str, Any]:
+    """Device-type split dashboard for Leopold, Saas: KIOSK vs Handheld."""
+    req.cookie = (req.cookie or "").strip()
+
+    orders, _events, errors = fetch_accounting_orders(req)
+    orders = _deduplicate_retry_orders(orders)
+
+    # ── per-device-type buckets ────────────────────────────────────────────────
+    dt_keys = ("KIOSK", "HANDHELD", "OTHER")
+    buckets: Dict[str, Dict] = {
+        k: {
+            "order_count": 0,
+            "revenue": Decimal("0"),
+            "basket_sizes": [],
+            "payment_methods": {},
+            "products": {},
+            "hourly": {str(h): 0 for h in range(24)},
+        }
+        for k in dt_keys
+    }
+    daily: Dict[str, Decimal] = {}       # date -> total revenue all devices
+    daily_counts: Dict[str, int] = {}    # date -> order count
+
+    seen: set = set()
+
+    for order in orders:
+        item_id = str(order.get("ItemId") or "")
+        if not item_id or item_id in seen:
+            continue
+        seen.add(item_id)
+
+        raw_dt = str((order.get("Device") or {}).get("DeviceType") or "").strip().upper()
+        if raw_dt == "KIOSK":
+            bucket_key = "KIOSK"
+        elif raw_dt == "HANDHELD":
+            bucket_key = "HANDHELD"
+        else:
+            bucket_key = "OTHER"
+
+        bucket = buckets[bucket_key]
+        bucket["order_count"] += 1
+
+        # revenue
+        total = _decimal(order.get("TotalAmount"))
+        bucket["revenue"] += total
+        basket = _money(total)
+        bucket["basket_sizes"].append(basket)
+
+        # daily aggregates
+        create_date = str(order.get("CreateDate") or "")
+        date_key = create_date[:10]  # YYYY-MM-DD
+        if date_key:
+            daily[date_key] = daily.get(date_key, Decimal("0")) + total
+            daily_counts[date_key] = daily_counts.get(date_key, 0) + 1
+
+        # hourly
+        if len(create_date) >= 13:
+            try:
+                hour = str(int(create_date[11:13]))
+                if hour in bucket["hourly"]:
+                    bucket["hourly"][hour] += 1
+            except ValueError:
+                pass
+
+        # payment methods
+        pm = str(order.get("PaymentMethod") or "unknown").lower()
+        bucket["payment_methods"][pm] = bucket["payment_methods"].get(pm, 0) + 1
+
+        # top products
+        for product in (order.get("OrderProducts") or []):
+            if not isinstance(product, dict):
+                continue
+            name = _extract_de_name(product.get("Name") or "")
+            qty = int(_decimal(product.get("Quantity") or 1))
+            if name:
+                bucket["products"][name] = bucket["products"].get(name, 0) + qty
+
+    def _summarize_bucket(b: Dict) -> Dict:
+        count = b["order_count"]
+        rev = b["revenue"]
+        sizes = b["basket_sizes"]
+        avg_basket = round(sum(sizes) / len(sizes), 2) if sizes else 0.0
+        median_basket = round(sorted(sizes)[len(sizes) // 2], 2) if sizes else 0.0
+
+        top_products = sorted(
+            [{"name": k, "qty": v} for k, v in b["products"].items()],
+            key=lambda x: -x["qty"],
+        )[:15]
+
+        pm_sorted = sorted(
+            [{"method": k, "count": v} for k, v in b["payment_methods"].items()],
+            key=lambda x: -x["count"],
+        )
+
+        hourly_sorted = [{"hour": int(h), "count": c} for h, c in sorted(b["hourly"].items(), key=lambda x: int(x[0]))]
+
+        return {
+            "order_count": count,
+            "revenue": _money(rev),
+            "avg_basket": avg_basket,
+            "median_basket": median_basket,
+            "payment_methods": pm_sorted,
+            "top_products": top_products,
+            "hourly": hourly_sorted,
+        }
+
+    # daily series sorted by date
+    daily_series = sorted(
+        [{"date": d, "revenue": _money(v), "orders": daily_counts.get(d, 0)} for d, v in daily.items()],
+        key=lambda x: x["date"],
+    )
+
+    total_orders = sum(b["order_count"] for b in buckets.values())
+    total_revenue = _money(sum(b["revenue"] for b in buckets.values()))
+
+    return {
+        "period": {"start": req.startDate, "end": req.endDate},
+        "total_orders": total_orders,
+        "total_revenue": total_revenue,
+        "kiosk": _summarize_bucket(buckets["KIOSK"]),
+        "handheld": _summarize_bucket(buckets["HANDHELD"]),
+        "other": _summarize_bucket(buckets["OTHER"]),
+        "daily_series": daily_series,
+        "errors": errors,
+    }

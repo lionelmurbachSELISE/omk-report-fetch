@@ -5,6 +5,9 @@ import { useAuth } from "./auth/AuthContext";
 import { HealthDashboard } from "./HealthDashboard";
 import { VapianoReport } from "./VapianoReport";
 import { YBSeasonDashboard, type YBDashboardData } from "./YBSeasonDashboard";
+import { YBComboDashboard, type YBComboData } from "./YBComboDashboard";
+import { NoJunkModifierDashboard, type NoJunkModifierData } from "./NoJunkModifierDashboard";
+import { LeopoldDashboard, type LeopoldDashboardData } from "./LeopoldDashboard";
 
 type AppView = "tool" | "dashboard" | "omk-pay";
 
@@ -146,12 +149,24 @@ const BABUS_BAKERY_BRANCHES = [
   { id: "7a7ecfe31543426481953583b483a157", name: "Babus - Löwenstrasse" },
 ] as const;
 
+const NO_JUNK_BRANCHES = [
+  { id: "31dd93ee3a404d7f96f5eaa49ff78e8f", name: "No Junk" },
+] as const;
+
+const SCHLOSSHOTEL_LISL_BRANCHES = [
+  { id: "49216aa4b4214a61b641c5af2089132d", name: "Schlosshotel Lisl" },
+] as const;
+
+const LEOPOLD_SAAS_BRANCHES = [
+  { id: "a76cb62be17d48d18926c58316da7707", name: "Leopold, Saas" },
+] as const;
+
 function normalizeBranchId(value: string): string {
   return value.trim().toLowerCase().replace(/-/g, "");
 }
 
 const BRANCH_NAME_BY_ID = new Map(
-  [...BURGERMEISTER_BRANCHES, ...KITCHEN_REUNION_BRANCHES, ...OH_MY_GREEK_BRANCHES, ...LAAX_BRANCHES, ...PIZZA_NATION_BRANCHES, ...VAPIANO_BRANCHES, ...BSC_YOUNG_BOYS_BRANCHES, ...DADDY_FOOD_BRANCHES, ...CRUSTOPIA_BRANCHES, ...URBAN_RANCH_BRANCHES, ...CAMPING_BAD_RAGAZ_BRANCHES, ...MIT_UND_OHNE_BRANCHES, ...MANORA_BRANCHES, ...BABUS_BAKERY_BRANCHES].map((branch) => [
+  [...BURGERMEISTER_BRANCHES, ...KITCHEN_REUNION_BRANCHES, ...OH_MY_GREEK_BRANCHES, ...LAAX_BRANCHES, ...PIZZA_NATION_BRANCHES, ...VAPIANO_BRANCHES, ...BSC_YOUNG_BOYS_BRANCHES, ...DADDY_FOOD_BRANCHES, ...CRUSTOPIA_BRANCHES, ...URBAN_RANCH_BRANCHES, ...CAMPING_BAD_RAGAZ_BRANCHES, ...MIT_UND_OHNE_BRANCHES, ...MANORA_BRANCHES, ...BABUS_BAKERY_BRANCHES, ...NO_JUNK_BRANCHES, ...SCHLOSSHOTEL_LISL_BRANCHES, ...LEOPOLD_SAAS_BRANCHES].map((branch) => [
     normalizeBranchId(branch.id),
     branch.name,
   ])
@@ -269,6 +284,27 @@ const TEMPLATES = [
     backofficeId: "ordermonkey" as BackofficeId,
     orgId: "d733c81e-408d-4ac4-a5e6-1c04e1744918",
     branches: BABUS_BAKERY_BRANCHES.map((branch) => normalizeBranchId(branch.id)),
+  },
+  {
+    id: "no_junk",
+    name: "No Junk",
+    backofficeId: "ordermonkey" as BackofficeId,
+    orgId: "924dfe61-770d-4271-9079-3b323dc2e1a0",
+    branches: NO_JUNK_BRANCHES.map((branch) => normalizeBranchId(branch.id)),
+  },
+  {
+    id: "schlosshotel_lisl",
+    name: "Schlosshotel Lisl",
+    backofficeId: "ordermonkey" as BackofficeId,
+    orgId: "1c2a0c6c-ff79-4b41-a06a-295cda0319ad",
+    branches: SCHLOSSHOTEL_LISL_BRANCHES.map((branch) => normalizeBranchId(branch.id)),
+  },
+  {
+    id: "leopold_saas",
+    name: "Leopold, Saas",
+    backofficeId: "ordermonkey" as BackofficeId,
+    orgId: "bb44c6a1-4b47-465d-8ba1-bedf3e8ce7af",
+    branches: LEOPOLD_SAAS_BRANCHES.map((branch) => normalizeBranchId(branch.id)),
   },
 ];
 
@@ -694,6 +730,9 @@ function App() {
   const [runError, setRunError] = useState("");
   const [runResponse, setRunResponse] = useState<RunResponse | null>(null);
   const [ybDashboardData, setYbDashboardData] = useState<YBDashboardData | null>(null);
+  const [ybComboData, setYbComboData] = useState<YBComboData | null>(null);
+  const [noJunkData, setNoJunkData] = useState<NoJunkModifierData | null>(null);
+  const [leopoldDashData, setLeopoldDashData] = useState<LeopoldDashboardData | null>(null);
 
   const [tableSearch, setTableSearch] = useState("");
   const [sortKey, setSortKey] = useState<string | null>(null);
@@ -1235,6 +1274,79 @@ function App() {
     }
   }
 
+  async function handleYBComboDashboard() {
+    setRunError("");
+    setYbComboData(null);
+    setRunLoading(true);
+    const payload = buildRunPayload();
+    try {
+      const data = await postJson("/api/young-boys-combo-dashboard", payload) as YBComboData;
+      setYbComboData(data);
+    } catch (err: unknown) {
+      setRunError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunLoading(false);
+    }
+  }
+
+  async function handleLeopoldDashboard() {
+    setRunError("");
+    setLeopoldDashData(null);
+    setRunLoading(true);
+    const payload = buildRunPayload();
+    try {
+      const data = await postJson("/api/leopold-dashboard", payload) as LeopoldDashboardData;
+      setLeopoldDashData(data);
+    } catch (err: unknown) {
+      setRunError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunLoading(false);
+    }
+  }
+
+  async function handleNoJunkModifierDashboard() {
+    setRunError("");
+    setNoJunkData(null);
+    setRunLoading(true);
+    const payload = buildRunPayload();
+    try {
+      const data = await postJson("/api/no-junk-modifier-dashboard", payload) as NoJunkModifierData;
+      setNoJunkData(data);
+    } catch (err: unknown) {
+      setRunError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunLoading(false);
+    }
+  }
+
+  async function handleNoJunkModifierExport() {
+    setRunError("");
+    setRunLoading(true);
+    const payload = buildRunPayload();
+    try {
+      const resp = await fetch("/api/no-junk-modifier-export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) throw new Error(await resp.text());
+      const disposition = resp.headers.get("Content-Disposition") ?? "";
+      const match = disposition.match(/filename="([^"]+)"/);
+      const filename = match ? match[1] : "modifier_report.xlsx";
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      setRunError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunLoading(false);
+    }
+  }
+
   async function handleMitUndOhneReport() {
     setRunLoading(true);
     setRunError("");
@@ -1298,6 +1410,9 @@ function App() {
   function clearResults() {
     setRunResponse(null);
     setYbDashboardData(null);
+    setYbComboData(null);
+    setNoJunkData(null);
+    setLeopoldDashData(null);
     setRunError("");
     setTableSearch("");
     setSortKey(null);
@@ -1957,6 +2072,11 @@ function App() {
                 📊 Season Dashboard
               </button>
             )}
+            {selectedTemplateId === "bsc_young_boys" && (
+              <button className="secondary" onClick={handleYBComboDashboard} disabled={!canRun}>
+                🍟 Combo Dashboard
+              </button>
+            )}
             {selectedTemplateId === "camping_bad_ragaz" && (
               <button className="primary" onClick={handleCampingBadRagazSeasonOverview} disabled={!canRun}>
                 📊 Saison-Overview
@@ -1965,6 +2085,21 @@ function App() {
             {selectedTemplateId === "mit_und_ohne" && (
               <button className="primary" onClick={handleMitUndOhneReport} disabled={!canRun}>
                 📊 KPI Report
+              </button>
+            )}
+            {(selectedTemplateId === "no_junk" || selectedTemplateId === "mit_und_ohne") && (
+              <button className="primary" onClick={handleNoJunkModifierDashboard} disabled={!canRun}>
+                Modifier Dashboard
+              </button>
+            )}
+            {(selectedTemplateId === "no_junk" || selectedTemplateId === "mit_und_ohne") && noJunkData && (
+              <button className="secondary" onClick={handleNoJunkModifierExport} disabled={!canRun}>
+                Export XLSX
+              </button>
+            )}
+            {selectedTemplateId === "leopold_saas" && (
+              <button className="primary" onClick={handleLeopoldDashboard} disabled={!canRun}>
+                📊 Device Dashboard
               </button>
             )}
             <input
@@ -1977,6 +2112,18 @@ function App() {
 
         {ybDashboardData && (
           <YBSeasonDashboard data={ybDashboardData} />
+        )}
+
+        {ybComboData && (
+          <YBComboDashboard data={ybComboData} />
+        )}
+
+        {noJunkData && (
+          <NoJunkModifierDashboard data={noJunkData} />
+        )}
+
+        {leopoldDashData && (
+          <LeopoldDashboard data={leopoldDashData} />
         )}
 
         {runResponse && runResponse.rows.length > 0 ? (

@@ -10,6 +10,7 @@ TCPOS_ARTICLES: dict[str, str] = {
     "010-006": "YB Wurst ohne Brot",
     "010-007": "Focaccia Pizza Margherita",
     "010-008": "Focaccia Pizza Prosciutto",
+    "010-011": "Hot Fondue",
     "010-012": "Pommes Frites",
     "010-013": "Chicken Nuggets",
     "010-014": "Chicken Burger",
@@ -19,6 +20,20 @@ TCPOS_ARTICLES: dict[str, str] = {
     "010-027": "Gyros Döner Box",
     "010-028": "Focaccia Pizza Bündner Speck",
     "010-033": "YB Würstli",
+    # Combo-Artikel (010-200+): je Food-Auswahl im Combo Deal
+    "010-200": "Focaccia Margherita Combo",
+    "010-201": "Focaccia Prosciutto Combo",
+    "010-202": "Focaccia Speck Combo",
+    "010-203": "Hot Fondue Combo",
+    "010-204": "Pommes Frites Combo",
+    "010-205": "Chicken Nuggets Combo",
+    "010-206": "Chicken Burger Combo",
+    "010-207": "Kalbsbratwurst Combo",
+    "010-208": "YB Wurst Combo",
+    "010-209": "Hot Dog Combo",
+    "010-210": "Foreverwurst Combo",
+    "010-211": "Poulet Döner Box Combo",
+    "010-212": "Gyros Döner Box Combo",
     "010-101": "Nussgipfel",
     "010-102": "Brezel",
     "010-103": "Speckzopf-Knopf",
@@ -96,6 +111,7 @@ _OMK_TO_NR: dict[str, str] = {
     "focaccia pizza prosciutto": "010-008",
     "focaccia prosciutto": "010-008",
     "pizza prosciutto": "010-008",
+    "hot fondue": "010-011",
     "pommes frites": "010-012",
     "pommes": "010-012",
     "chicken nuggets": "010-013",
@@ -128,6 +144,7 @@ _OMK_TO_NR: dict[str, str] = {
     "punch alkoholfrei": "020-004",
     "apfel punch": "020-004",
     "kaffee schnapps": "020-005",
+    "kaffee schnaps": "020-005",
     "schümli pflümli": "020-009",
     # ── Alkohol ───────────────────────────────────────────────────────────────
     "weisswein sauvignon blanc": "030-001",
@@ -221,9 +238,39 @@ _OMK_TO_NR: dict[str, str] = {
 }
 
 
+# Maps food article nr (010-xxx) -> combo article nr (010-2xx).
+# Used by the TCPOS export to map a combo deal's food modifier choice to its combo article.
+COMBO_FOOD_REMAP: dict[str, str] = {
+    "010-007": "010-200",  # Focaccia Margherita
+    "010-008": "010-201",  # Focaccia Prosciutto
+    "010-028": "010-202",  # Focaccia Bündner Speck
+    "010-011": "010-203",  # Hot Fondue
+    "010-012": "010-204",  # Pommes Frites
+    "010-013": "010-205",  # Chicken Nuggets
+    "010-014": "010-206",  # Chicken Burger
+    "010-003": "010-207",  # Kalbsbratwurst
+    "010-001": "010-208",  # YB Wurst
+    "010-004": "010-209",  # Hot Dog
+    "010-024": "010-210",  # Foreverwurst
+    "010-026": "010-211",  # Poulet Döner Box
+    "010-027": "010-212",  # Gyros Döner Box
+}
+
+
 def lookup_tcpos(omk_name: str) -> tuple[str, str] | tuple[None, None]:
     """Return (Artikel Nr., Artikel Bezeichnung) for an OMK product name, or (None, None)."""
     nr = _OMK_TO_NR.get(omk_name.strip().lower())
     if nr is None:
         return None, None
     return nr, TCPOS_ARTICLES.get(nr, omk_name)
+
+
+def lookup_combo_article(food_omk_name: str) -> tuple[str, str] | tuple[None, None]:
+    """Return combo (Artikel Nr., Bezeichnung) for the food modifier name in a combo deal."""
+    food_nr = _OMK_TO_NR.get(food_omk_name.strip().lower())
+    if food_nr is None:
+        return None, None
+    combo_nr = COMBO_FOOD_REMAP.get(food_nr)
+    if combo_nr is None:
+        return None, None
+    return combo_nr, TCPOS_ARTICLES.get(combo_nr, food_omk_name + " Combo")
