@@ -99,6 +99,10 @@ NO_JUNK_BRANCHES = {
     "31dd93ee3a404d7f96f5eaa49ff78e8f": "No Junk",
 }
 
+MARU_BRANCHES = {
+    "b765a2992da345689077792a96c39652": "MARU",
+}
+
 BURGERMEISTER_BRANCHES = {
     "1d470650037549598bfcd7030248ca20": "BM Kaserne",
     "e35ed51974f8463ab2a2f408fcd72151": "BM Altstetten",
@@ -117,7 +121,7 @@ BURGERMEISTER_BRANCHES = {
 }
 
 # Combined lookup across all orgs that support the accounting export.
-BRANCH_LABELS = {**KITCHEN_REUNION_BRANCHES, **LAAX_BRANCHES, **PIZZA_NATION_BRANCHES, **VAPIANO_BRANCHES, **BSC_YOUNG_BOYS_BRANCHES, **DADDY_FOOD_BRANCHES, **CRUSTOPIA_BRANCHES, **BURGERMEISTER_BRANCHES, **CAMPING_BAD_RAGAZ_BRANCHES, **MIT_UND_OHNE_BRANCHES, **MANORA_BRANCHES, **BABUS_BAKERY_BRANCHES, **NO_JUNK_BRANCHES, **LEOPOLD_SAAS_BRANCHES}
+BRANCH_LABELS = {**KITCHEN_REUNION_BRANCHES, **LAAX_BRANCHES, **PIZZA_NATION_BRANCHES, **VAPIANO_BRANCHES, **BSC_YOUNG_BOYS_BRANCHES, **DADDY_FOOD_BRANCHES, **CRUSTOPIA_BRANCHES, **BURGERMEISTER_BRANCHES, **CAMPING_BAD_RAGAZ_BRANCHES, **MIT_UND_OHNE_BRANCHES, **MANORA_BRANCHES, **BABUS_BAKERY_BRANCHES, **NO_JUNK_BRANCHES, **LEOPOLD_SAAS_BRANCHES, **MARU_BRANCHES}
 
 # Maps an organization id (as sent in the run request) to a human-readable
 # label used in the summary sheet title.
@@ -135,6 +139,7 @@ ORG_LABELS = {
     "d733c81e-408d-4ac4-a5e6-1c04e1744918": "Babus Bakery",
     "924dfe61-770d-4271-9079-3b323dc2e1a0": "No Junk",
     "bb44c6a1-4b47-465d-8ba1-bedf3e8ce7af": "Leopold, Saas",
+    "81166f03-77b0-425e-b85d-842d5793a6e4": "MARU",
 }
 
 ACCOUNTING_QUERY_TEMPLATE = """query findData {
@@ -3460,3 +3465,191 @@ def build_leopold_dashboard(req: RunRequest) -> Dict[str, Any]:
         "daily_series": daily_series,
         "errors": errors,
     }
+
+
+# ---------------------------------------------------------------------------
+# Discount / Voucher Report
+# ---------------------------------------------------------------------------
+
+DISCOUNT_QUERY_TEMPLATE = """query findData {
+  PlOrders(Model: {PageNumber: {{PAGE_NUMBER}}, Filter: "{ 'OrganizationId': '{{ORG_ID}}', 'BranchUUID': '{{BRANCH_UUID}}' ,'CreateDate': {'$lte': ISODate('{{END_DATE}}'), '$gte': ISODate('{{START_DATE}}') }, 'DiscountAmount': { '$gt': 0 } }", Sort: "{CreateDate: -1}", PageSize: {{PAGE_SIZE}}}) {
+    Data {
+      ItemId
+      CreateDate
+      OrderNumber
+      BranchUUID
+      TotalAmount
+      DiscountAmount
+      OrderStatus
+      OrderProducts {
+        Name
+        UnitPrice
+        UnitPriceWithoutDiscount
+        Quantity
+        Discount {
+          DiscountId
+          DiscountName
+          DiscountValue
+          DiscountType
+        }
+      }
+    }
+    TotalCount
+    Success
+    ErrorMessage
+  }
+}"""
+
+
+def _build_discount_payload(req: RunRequest, branch_uuid: str, page_number: int) -> Dict[str, Any]:
+    replacements = {
+        "{{ORG_ID}}": req.orgId or "",
+        "{{BRANCH_UUID}}": branch_uuid,
+        "{{PAGE_NUMBER}}": str(page_number),
+        "{{PAGE_SIZE}}": str(req.pageSize),
+        "{{START_DATE}}": req.startDate or "",
+        "{{END_DATE}}": req.endDate or "",
+    }
+    query = DISCOUNT_QUERY_TEMPLATE
+    for key, value in replacements.items():
+        query = query.replace(key, value)
+    return {"operationName": "", "variables": {}, "query": query}
+
+
+def build_discount_report(req: RunRequest) -> bytes:
+    """XLSX report: per-discount-code summary (redemptions + total saved CHF)."""
+    req.cookie = (req.cookie or "").strip()
+
+    timeout = httpx.Timeout(req.timeoutSeconds)
+    backoffice = _resolve_backoffice(req.backofficeId)
+    headers = _build_headers(req.cookie, req.origin, req.referer, backoffice)
+
+    # discount_name -> {redemptions, saved, orders: set, type, value}
+    discounts: Dict[str, Dict[str, Any]] = {}
+    seen_items: set = set()
+    errors: List[str] = []
+
+    with httpx.Client(timeout=timeout, trust_env=False) as client:
+        for branch in req.branchUuids:
+            for page in range(1, req.maxPages + 1):
+                try:
+                    if req.cookie:
+                        refreshed = _refresh_access_token(req.cookie, client)
+                        if refreshed != req.cookie:
+                            req.cookie = refreshed
+                            headers["cookie"] = refreshed
+
+                    payload = _build_discount_payload(req, branch, page)
+                    resp = client.post(backoffice["graphql_url"], headers=headers, json=payload)
+                    data = _handle_response(resp)
+                    orders = _parse_orders(data)
+
+                    for order in orders:
+                        item_id = str(order.get("ItemId") or "")
+                        if not item_id or item_id in seen_items:
+                            continue
+                        seen_items.add(item_id)
+
+                        if str(order.get("OrderStatus") or "") in ("Failed", "Initialized"):
+                            continue
+
+                        for product in (order.get("OrderProducts") or []):
+                            disc_list = product.get("Discount") or []
+                            if not isinstance(disc_list, list) or not disc_list:
+                                continue
+
+                            unit_with = _decimal(product.get("UnitPriceWithoutDiscount"))
+                            unit_actual = _decimal(product.get("UnitPrice"))
+                            qty = _decimal(product.get("Quantity") or 1)
+                            saved = (unit_with - unit_actual) * qty
+                            if saved <= 0:
+                                continue
+
+                            for disc in disc_list:
+                                name = str(disc.get("DiscountName") or "Unknown")
+                                disc_type = str(disc.get("DiscountType") or "")
+                                disc_value = str(disc.get("DiscountValue") or "")
+
+                                if name not in discounts:
+                                    discounts[name] = {
+                                        "redemptions": 0,
+                                        "saved": Decimal("0"),
+                                        "orders": set(),
+                                        "type": disc_type,
+                                        "value": disc_value,
+                                    }
+                                discounts[name]["redemptions"] += int(qty)
+                                discounts[name]["saved"] += saved
+                                discounts[name]["orders"].add(item_id)
+
+                    if len(orders) < req.pageSize:
+                        break
+                except Exception as exc:
+                    errors.append(f"branch={branch}, page={page}, error={exc}")
+                    break
+
+    # Build XLSX
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Discount Report"
+
+    header_fill = PatternFill("solid", fgColor="1A3A6B")
+    header_font = Font(name="Arial", bold=True, color="FFFFFF", size=11)
+    data_font = Font(name="Arial", size=10)
+    bold_font = Font(name="Arial", bold=True, size=10)
+
+    headers_row = ["Discount Name", "Type", "Value", "Orders", "Line Redemptions", "Total Saved (CHF)"]
+    for col, h in enumerate(headers_row, 1):
+        cell = ws.cell(row=1, column=col, value=h)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    ws.row_dimensions[1].height = 20
+
+    rows_sorted = sorted(discounts.items(), key=lambda x: x[1]["saved"], reverse=True)
+    for row_idx, (name, d) in enumerate(rows_sorted, 2):
+        row_data = [
+            name,
+            d["type"],
+            d["value"],
+            len(d["orders"]),
+            d["redemptions"],
+            _money(d["saved"]),
+        ]
+        for col, val in enumerate(row_data, 1):
+            cell = ws.cell(row=row_idx, column=col, value=val)
+            cell.font = data_font
+            cell.alignment = Alignment(vertical="center")
+            if col == 6:
+                cell.number_format = '#,##0.00'
+            if row_idx % 2 == 0:
+                cell.fill = PatternFill("solid", fgColor="F0F4FA")
+
+    # Totals row
+    total_row = len(rows_sorted) + 2
+    ws.cell(row=total_row, column=1, value="TOTAL").font = bold_font
+    total_orders_set: set = set()
+    for d in discounts.values():
+        total_orders_set.update(d["orders"])
+    ws.cell(row=total_row, column=4, value=len(total_orders_set)).font = bold_font
+    ws.cell(row=total_row, column=5, value=sum(d["redemptions"] for d in discounts.values())).font = bold_font
+    total_saved_cell = ws.cell(row=total_row, column=6, value=_money(sum(d["saved"] for d in discounts.values())))
+    total_saved_cell.font = bold_font
+    total_saved_cell.number_format = '#,##0.00'
+
+    # Column widths
+    col_widths = [35, 12, 10, 10, 20, 20]
+    for col, w in enumerate(col_widths, 1):
+        ws.column_dimensions[get_column_letter(col)].width = w
+
+    # Errors sheet
+    if errors:
+        ws_err = wb.create_sheet("Errors")
+        for i, e in enumerate(errors, 1):
+            ws_err.cell(row=i, column=1, value=e).font = data_font
+
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf.read()

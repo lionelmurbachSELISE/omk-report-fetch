@@ -161,12 +161,16 @@ const LEOPOLD_SAAS_BRANCHES = [
   { id: "a76cb62be17d48d18926c58316da7707", name: "Leopold, Saas" },
 ] as const;
 
+const MARU_BRANCHES = [
+  { id: "b765a2992da345689077792a96c39652", name: "MARU" },
+] as const;
+
 function normalizeBranchId(value: string): string {
   return value.trim().toLowerCase().replace(/-/g, "");
 }
 
 const BRANCH_NAME_BY_ID = new Map(
-  [...BURGERMEISTER_BRANCHES, ...KITCHEN_REUNION_BRANCHES, ...OH_MY_GREEK_BRANCHES, ...LAAX_BRANCHES, ...PIZZA_NATION_BRANCHES, ...VAPIANO_BRANCHES, ...BSC_YOUNG_BOYS_BRANCHES, ...DADDY_FOOD_BRANCHES, ...CRUSTOPIA_BRANCHES, ...URBAN_RANCH_BRANCHES, ...CAMPING_BAD_RAGAZ_BRANCHES, ...MIT_UND_OHNE_BRANCHES, ...MANORA_BRANCHES, ...BABUS_BAKERY_BRANCHES, ...NO_JUNK_BRANCHES, ...SCHLOSSHOTEL_LISL_BRANCHES, ...LEOPOLD_SAAS_BRANCHES].map((branch) => [
+  [...BURGERMEISTER_BRANCHES, ...KITCHEN_REUNION_BRANCHES, ...OH_MY_GREEK_BRANCHES, ...LAAX_BRANCHES, ...PIZZA_NATION_BRANCHES, ...VAPIANO_BRANCHES, ...BSC_YOUNG_BOYS_BRANCHES, ...DADDY_FOOD_BRANCHES, ...CRUSTOPIA_BRANCHES, ...URBAN_RANCH_BRANCHES, ...CAMPING_BAD_RAGAZ_BRANCHES, ...MIT_UND_OHNE_BRANCHES, ...MANORA_BRANCHES, ...BABUS_BAKERY_BRANCHES, ...NO_JUNK_BRANCHES, ...SCHLOSSHOTEL_LISL_BRANCHES, ...LEOPOLD_SAAS_BRANCHES, ...MARU_BRANCHES].map((branch) => [
     normalizeBranchId(branch.id),
     branch.name,
   ])
@@ -305,6 +309,13 @@ const TEMPLATES = [
     backofficeId: "ordermonkey" as BackofficeId,
     orgId: "bb44c6a1-4b47-465d-8ba1-bedf3e8ce7af",
     branches: LEOPOLD_SAAS_BRANCHES.map((branch) => normalizeBranchId(branch.id)),
+  },
+  {
+    id: "maru",
+    name: "MARU",
+    backofficeId: "ordermonkey" as BackofficeId,
+    orgId: "81166f03-77b0-425e-b85d-842d5793a6e4",
+    branches: MARU_BRANCHES.map((branch) => normalizeBranchId(branch.id)),
   },
 ];
 
@@ -1347,6 +1358,31 @@ function App() {
     }
   }
 
+  async function handleDiscountReport() {
+    setRunError("");
+    setRunLoading(true);
+    const payload = buildRunPayload();
+    try {
+      const resp = await fetch("/api/discount-report", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) throw new Error(await resp.text());
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "discount_report.xlsx";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      setRunError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunLoading(false);
+    }
+  }
+
   async function handleMitUndOhneReport() {
     setRunLoading(true);
     setRunError("");
@@ -2087,14 +2123,19 @@ function App() {
                 📊 KPI Report
               </button>
             )}
-            {(selectedTemplateId === "no_junk" || selectedTemplateId === "mit_und_ohne") && (
+            {(selectedTemplateId === "no_junk" || selectedTemplateId === "mit_und_ohne" || selectedTemplateId === "maru") && (
               <button className="primary" onClick={handleNoJunkModifierDashboard} disabled={!canRun}>
                 Modifier Dashboard
               </button>
             )}
-            {(selectedTemplateId === "no_junk" || selectedTemplateId === "mit_und_ohne") && noJunkData && (
+            {(selectedTemplateId === "no_junk" || selectedTemplateId === "mit_und_ohne" || selectedTemplateId === "maru") && noJunkData && (
               <button className="secondary" onClick={handleNoJunkModifierExport} disabled={!canRun}>
                 Export XLSX
+              </button>
+            )}
+            {(selectedTemplateId === "no_junk" || selectedTemplateId === "maru") && (
+              <button className="secondary" onClick={handleDiscountReport} disabled={!canRun}>
+                🏷️ Discount Report
               </button>
             )}
             {selectedTemplateId === "leopold_saas" && (

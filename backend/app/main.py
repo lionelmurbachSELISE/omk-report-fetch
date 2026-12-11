@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
-from .accounting_export import build_accounting_workbook, build_young_boys_product_workbook, build_young_boys_match_report, build_young_boys_tcpos_export, build_young_boys_season_dashboard, build_young_boys_combo_dashboard, build_burgermeister_export, build_camping_bad_ragaz_season_overview, build_mit_und_ohne_report, build_no_junk_modifier_data, build_no_junk_modifier_excel, build_leopold_dashboard
+from .accounting_export import build_accounting_workbook, build_young_boys_product_workbook, build_young_boys_match_report, build_young_boys_tcpos_export, build_young_boys_season_dashboard, build_young_boys_combo_dashboard, build_burgermeister_export, build_camping_bad_ragaz_season_overview, build_mit_und_ohne_report, build_no_junk_modifier_data, build_no_junk_modifier_excel, build_leopold_dashboard, build_discount_report
 from .csv_export import to_xlsx_bytes_by_branch
 from .curl_parser import parse_curl
 from .customer_health import HealthResults, load_results, run_health_check
@@ -616,6 +616,19 @@ async def leopold_dashboard(req: RunRequest) -> JSONResponse:
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return JSONResponse(content=data)
+
+
+@app.post("/api/discount-report")
+async def discount_report(req: RunRequest) -> Response:
+    try:
+        xlsx_bytes = await asyncio.to_thread(build_discount_report, req)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=discount_report.xlsx"},
+    )
 
 
 @app.post("/api/debug/device-types")
