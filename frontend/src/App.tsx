@@ -1358,6 +1358,31 @@ function App() {
     }
   }
 
+  async function handleLeopoldProductReport() {
+    setRunError("");
+    setRunLoading(true);
+    const payload = buildRunPayload();
+    try {
+      const resp = await fetch("/api/leopold-product-report", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) throw new Error(await resp.text());
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "leopold_product_report.xlsx";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      setRunError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunLoading(false);
+    }
+  }
+
   async function handleDiscountReport() {
     setRunError("");
     setRunLoading(true);
@@ -2141,6 +2166,11 @@ function App() {
             {selectedTemplateId === "leopold_saas" && (
               <button className="primary" onClick={handleLeopoldDashboard} disabled={!canRun}>
                 📊 Device Dashboard
+              </button>
+            )}
+            {selectedTemplateId === "leopold_saas" && (
+              <button className="secondary" onClick={handleLeopoldProductReport} disabled={!canRun}>
+                📦 Product Report
               </button>
             )}
             <input

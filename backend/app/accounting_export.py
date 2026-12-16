@@ -1,14 +1,17 @@
 from __future__ import annotations
 
-from collections import defaultdict
+import json as _json
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from io import BytesIO
+from itertools import combinations as _combinations
 from typing import Any, DefaultDict, Dict, Iterable, List, Tuple
 
 import httpx
 from openpyxl import Workbook
+from openpyxl.formatting.rule import ColorScaleRule
 from openpyxl.utils import get_column_letter
 from openpyxl.styles import Alignment, Font, PatternFill
 
@@ -3642,6 +3645,307 @@ def build_discount_report(req: RunRequest) -> bytes:
     col_widths = [35, 12, 10, 10, 20, 20]
     for col, w in enumerate(col_widths, 1):
         ws.column_dimensions[get_column_letter(col)].width = w
+
+    # Errors sheet
+    if errors:
+        ws_err = wb.create_sheet("Errors")
+        for i, e in enumerate(errors, 1):
+            ws_err.cell(row=i, column=1, value=e).font = data_font
+
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf.read()
+
+
+# ---------------------------------------------------------------------------
+# Leopold Product / Modifier / Combo Report
+# ---------------------------------------------------------------------------
+
+def _parse_product_name(raw: Any) -> str:
+    """Parse multilingual product name JSON → English fallback."""
+    if not raw:
+        return ""
+    s = str(raw).strip()
+    try:
+        obj = _json.loads(s)
+        return (obj.get("en") or obj.get("de") or obj.get("fr") or obj.get("it") or "").strip() or s
+    except Exception:
+        return s
+
+
+def build_leopold_product_report(req: RunRequest) -> bytes:
+    """5-sheet XLSX: product overview, sales by hour, sales by day,
+    modifiers per product, and product co-occurrence combos."""
+    req.cookie = (req.cookie or "").strip()
+
+    orders, _events, errors = fetch_accounting_orders(req)
+    orders = _deduplicate_retry_orders(orders)
+
+    DOW_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+    # --- Aggregate ----------------------------------------------------------
+    product_qty: Counter = Counter()
+    product_revenue: DefaultDict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    product_hour: DefaultDict[str, Counter] = defaultdict(Counter)
+    product_dow: DefaultDict[str, Counter] = defaultdict(Counter)
+    modifier_by_product: DefaultDict[str, Counter] = defaultdict(Counter)
+    product_appearances: Counter = Counter()  # for modifier % denominator
+    order_product_sets: List[frozenset] = []
+
+    for order in orders:
+        if str(order.get("OrderStatus") or "") in ("Failed", "Initialized"):
+            continue
+
+        create_date = str(order.get("CreateDate") or "")
+        hour = -1
+        dow = -1
+        try:
+            dt = datetime.fromisoformat(create_date.replace("Z", "+00:00"))
+            hour = dt.hour
+            dow = dt.weekday()
+        except Exception:
+            pass
+
+        products_in_order: set = set()
+
+        for product in (order.get("OrderProducts") or []):
+            name = _parse_product_name(product.get("Name"))
+            if not name:
+                continue
+            qty = int(_decimal(product.get("Quantity") or 1))
+            if qty < 1:
+                qty = 1
+            unit = _decimal(product.get("UnitPrice") or 0)
+
+            product_qty[name] += qty
+            product_revenue[name] += unit * _decimal(qty)
+            product_appearances[name] += 1
+            products_in_order.add(name)
+
+            if hour >= 0:
+                product_hour[name][hour] += qty
+            if dow >= 0:
+                product_dow[name][dow] += qty
+
+            for mod in (product.get("OrderProductModifiers") or []):
+                mod_name = _parse_product_name(mod.get("Name"))
+                if not mod_name:
+                    continue
+                mod_qty = int(_decimal(mod.get("Quantity") or 1))
+                if mod_qty < 1:
+                    mod_qty = 1
+                modifier_by_product[name][mod_name] += mod_qty
+
+        if len(products_in_order) >= 2:
+            order_product_sets.append(frozenset(products_in_order))
+
+    # Combo analysis
+    combo_counter: Counter = Counter()
+    product_order_count: Counter = Counter()
+    for prod_set in order_product_sets:
+        for p in prod_set:
+            product_order_count[p] += 1
+        for p1, p2 in _combinations(sorted(prod_set), 2):
+            combo_counter[(p1, p2)] += 1
+
+    all_products = [p for p, _ in product_qty.most_common()]
+    total_qty = sum(product_qty.values())
+
+    # --- Styles -------------------------------------------------------------
+    wb = Workbook()
+
+    hdr_fill = PatternFill("solid", fgColor="1A3A6B")
+    hdr_font = Font(name="Arial", bold=True, color="FFFFFF", size=10)
+    data_font = Font(name="Arial", size=10)
+    bold_font = Font(name="Arial", bold=True, size=10)
+    alt_fill = PatternFill("solid", fgColor="EEF2F8")
+    center = Alignment(horizontal="center", vertical="center")
+
+    def _hdr(ws, row: int, col: int, val: Any) -> None:
+        c = ws.cell(row=row, column=col, value=val)
+        c.fill = hdr_fill
+        c.font = hdr_font
+        c.alignment = center
+
+    def _cell(ws, row: int, col: int, val: Any, *, bold=False, fmt=None, alt=False, h_center=False) -> None:
+        c = ws.cell(row=row, column=col, value=val)
+        c.font = bold_font if bold else data_font
+        c.alignment = Alignment(horizontal="center" if h_center else "left", vertical="center")
+        if fmt:
+            c.number_format = fmt
+        if alt:
+            c.fill = alt_fill
+
+    # ── Sheet 1: Product Overview ─────────────────────────────────────────
+    ws1 = wb.active
+    ws1.title = "Product Overview"
+    for col, h in enumerate(["#", "Product", "Total Qty", "Revenue (CHF)", "Avg Price (CHF)", "% of Qty"], 1):
+        _hdr(ws1, 1, col, h)
+    ws1.row_dimensions[1].height = 20
+    ws1.column_dimensions["A"].width = 5
+    ws1.column_dimensions["B"].width = 36
+    for ltr, w in zip("CDEF", [12, 16, 17, 12]):
+        ws1.column_dimensions[ltr].width = w
+
+    for i, name in enumerate(all_products, 1):
+        alt = i % 2 == 0
+        r = i + 1
+        _cell(ws1, r, 1, i, alt=alt, h_center=True)
+        _cell(ws1, r, 2, name, alt=alt)
+        _cell(ws1, r, 3, product_qty[name], alt=alt, h_center=True)
+        _cell(ws1, r, 4, _money(product_revenue[name]), fmt='#,##0.00', alt=alt, h_center=True)
+        avg = product_revenue[name] / _decimal(product_qty[name]) if product_qty[name] else Decimal("0")
+        _cell(ws1, r, 5, _money(avg), fmt='#,##0.00', alt=alt, h_center=True)
+        pct = product_qty[name] / total_qty if total_qty else 0
+        _cell(ws1, r, 6, pct, fmt='0.0%', alt=alt, h_center=True)
+
+    tr = len(all_products) + 2
+    _cell(ws1, tr, 2, "TOTAL", bold=True)
+    _cell(ws1, tr, 3, total_qty, bold=True, h_center=True)
+    _cell(ws1, tr, 4, _money(sum(product_revenue.values())), bold=True, fmt='#,##0.00', h_center=True)
+    _cell(ws1, tr, 6, 1.0, bold=True, fmt='0.0%', h_center=True)
+
+    # ── Sheet 2: Sales by Hour (heatmap) ─────────────────────────────────
+    ws2 = wb.create_sheet("Sales by Hour")
+    _hdr(ws2, 1, 1, "Product")
+    for h in range(24):
+        _hdr(ws2, 1, h + 2, f"{h:02d}h")
+    _hdr(ws2, 1, 26, "Total")
+    ws2.row_dimensions[1].height = 20
+    ws2.column_dimensions["A"].width = 36
+    for col in range(2, 27):
+        ws2.column_dimensions[get_column_letter(col)].width = 6
+
+    for i, name in enumerate(all_products, 2):
+        alt = i % 2 == 0
+        c = ws2.cell(row=i, column=1, value=name)
+        c.font = data_font
+        if alt:
+            c.fill = alt_fill
+        row_total = 0
+        for h in range(24):
+            qty = product_hour[name].get(h, 0)
+            row_total += qty
+            cell = ws2.cell(row=i, column=h + 2, value=qty or None)
+            cell.font = data_font
+            cell.alignment = center
+        ws2.cell(row=i, column=26, value=row_total).font = bold_font
+        ws2.cell(row=i, column=26).alignment = center
+
+    tr2 = len(all_products) + 2
+    ws2.cell(row=tr2, column=1, value="TOTAL").font = bold_font
+    grand2 = 0
+    for h in range(24):
+        s = sum(product_hour[name].get(h, 0) for name in all_products)
+        grand2 += s
+        c = ws2.cell(row=tr2, column=h + 2, value=s or None)
+        c.font = bold_font
+        c.alignment = center
+    ws2.cell(row=tr2, column=26, value=grand2).font = bold_font
+    ws2.cell(row=tr2, column=26).alignment = center
+
+    if all_products:
+        last_r = len(all_products) + 1
+        ws2.conditional_formatting.add(
+            f"B2:{get_column_letter(25)}{last_r}",
+            ColorScaleRule(
+                start_type="min", start_color="FFFFFF",
+                mid_type="percentile", mid_value=50, mid_color="A8C4E0",
+                end_type="max", end_color="1A3A6B",
+            ),
+        )
+
+    # ── Sheet 3: Sales by Day of Week (heatmap) ───────────────────────────
+    ws3 = wb.create_sheet("Sales by Day")
+    _hdr(ws3, 1, 1, "Product")
+    for d, label in enumerate(DOW_LABELS):
+        _hdr(ws3, 1, d + 2, label)
+    _hdr(ws3, 1, 9, "Total")
+    ws3.row_dimensions[1].height = 20
+    ws3.column_dimensions["A"].width = 36
+    for col in range(2, 10):
+        ws3.column_dimensions[get_column_letter(col)].width = 9
+
+    for i, name in enumerate(all_products, 2):
+        alt = i % 2 == 0
+        c = ws3.cell(row=i, column=1, value=name)
+        c.font = data_font
+        if alt:
+            c.fill = alt_fill
+        row_total = 0
+        for d in range(7):
+            qty = product_dow[name].get(d, 0)
+            row_total += qty
+            cell = ws3.cell(row=i, column=d + 2, value=qty or None)
+            cell.font = data_font
+            cell.alignment = center
+        ws3.cell(row=i, column=9, value=row_total).font = bold_font
+        ws3.cell(row=i, column=9).alignment = center
+
+    tr3 = len(all_products) + 2
+    ws3.cell(row=tr3, column=1, value="TOTAL").font = bold_font
+    for d in range(7):
+        s = sum(product_dow[name].get(d, 0) for name in all_products)
+        c = ws3.cell(row=tr3, column=d + 2, value=s or None)
+        c.font = bold_font
+        c.alignment = center
+
+    if all_products:
+        last_r3 = len(all_products) + 1
+        ws3.conditional_formatting.add(
+            f"B2:H{last_r3}",
+            ColorScaleRule(
+                start_type="min", start_color="FFFFFF",
+                mid_type="percentile", mid_value=50, mid_color="A8C4E0",
+                end_type="max", end_color="1A3A6B",
+            ),
+        )
+
+    # ── Sheet 4: Modifiers per Product ────────────────────────────────────
+    ws4 = wb.create_sheet("Modifiers")
+    for col, h in enumerate(["Product", "Modifier", "Count", "% of Product Orders"], 1):
+        _hdr(ws4, 1, col, h)
+    ws4.row_dimensions[1].height = 20
+    ws4.column_dimensions["A"].width = 36
+    ws4.column_dimensions["B"].width = 36
+    ws4.column_dimensions["C"].width = 10
+    ws4.column_dimensions["D"].width = 22
+
+    row4 = 2
+    for name in all_products:
+        mods = modifier_by_product.get(name, Counter())
+        if not mods:
+            continue
+        appearances = max(product_appearances.get(name, 1), 1)
+        for mod_name, count in mods.most_common():
+            alt = row4 % 2 == 0
+            _cell(ws4, row4, 1, name, alt=alt)
+            _cell(ws4, row4, 2, mod_name, alt=alt)
+            _cell(ws4, row4, 3, count, alt=alt, h_center=True)
+            _cell(ws4, row4, 4, count / appearances, fmt='0.0%', alt=alt, h_center=True)
+            row4 += 1
+
+    # ── Sheet 5: Product Combos ───────────────────────────────────────────
+    ws5 = wb.create_sheet("Product Combos")
+    for col, h in enumerate(["Product A", "Product B", "Orders Together", "% of A's Orders", "% of B's Orders"], 1):
+        _hdr(ws5, 1, col, h)
+    ws5.row_dimensions[1].height = 20
+    ws5.column_dimensions["A"].width = 36
+    ws5.column_dimensions["B"].width = 36
+    ws5.column_dimensions["C"].width = 16
+    ws5.column_dimensions["D"].width = 16
+    ws5.column_dimensions["E"].width = 16
+
+    for i, ((p1, p2), count) in enumerate(combo_counter.most_common(100), 2):
+        alt = i % 2 == 0
+        _cell(ws5, i, 1, p1, alt=alt)
+        _cell(ws5, i, 2, p2, alt=alt)
+        _cell(ws5, i, 3, count, alt=alt, h_center=True)
+        pct_a = count / product_order_count[p1] if product_order_count[p1] else 0
+        pct_b = count / product_order_count[p2] if product_order_count[p2] else 0
+        _cell(ws5, i, 4, pct_a, fmt='0.0%', alt=alt, h_center=True)
+        _cell(ws5, i, 5, pct_b, fmt='0.0%', alt=alt, h_center=True)
 
     # Errors sheet
     if errors:
