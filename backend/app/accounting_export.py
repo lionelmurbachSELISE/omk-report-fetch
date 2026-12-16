@@ -3965,6 +3965,7 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
 
 _STATIC_DIR = __file__.replace("accounting_export.py", "static")
 _OMK_LOGO_H = _STATIC_DIR + "/omk_logo_h.png"
+_SPACE_GROTESK = _STATIC_DIR + "/fonts/SpaceGrotesk.ttf"
 
 
 def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
@@ -4047,8 +4048,16 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
     total_rev = sum(p_rev.values())
 
     logo_path = _OMK_LOGO_H if _Path(_OMK_LOGO_H).exists() else ""
+    sg_font = _SPACE_GROTESK if _Path(_SPACE_GROTESK).exists() else ""
 
     class OMKReport(FPDF):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if sg_font:
+                self.add_font("SpaceGrotesk", "", sg_font)
+                self.add_font("SpaceGrotesk", "B", sg_font)
+            self._sg = bool(sg_font)
+
         _section: str = ""
 
         def header(self) -> None:
@@ -4060,12 +4069,12 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
                 except Exception:
                     pass
             self.set_xy(0, 5)
-            self.set_font("Helvetica", "", 9)
+            self.set_font("SpaceGrotesk", "", 9)
             self.set_text_color(*WHITE)
             self.cell(0, 5, "Leopold, Saas  —  Product Report", align="C")
             if self._section:
                 self.set_xy(0, 11)
-                self.set_font("Helvetica", "B", 10)
+                self.set_font("SpaceGrotesk", "B", 10)
                 self.cell(0, 6, self._section, align="C")
             self.set_text_color(*DARK)
             self.set_y(24)
@@ -4075,7 +4084,7 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
             self.set_draw_color(*OMK_RED)
             self.set_line_width(0.4)
             self.line(12, self.get_y(), 198, self.get_y())
-            self.set_font("Helvetica", "", 8)
+            self.set_font("SpaceGrotesk", "", 8)
             self.set_text_color(*MID)
             period = ""
             if req.startDate and req.endDate:
@@ -4086,7 +4095,7 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
         def section_heading(self, title: str) -> None:
             self._section = title
             self.ln(2)
-            self.set_font("Helvetica", "B", 11)
+            self.set_font("SpaceGrotesk", "B", 11)
             self.set_text_color(*OMK_RED)
             self.cell(0, 7, title, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
             self.set_draw_color(*OMK_RED)
@@ -4098,7 +4107,7 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
         def tbl_header(self, widths: list, labels: list) -> None:
             self.set_fill_color(*OMK_RED)
             self.set_text_color(*WHITE)
-            self.set_font("Helvetica", "B", 8)
+            self.set_font("SpaceGrotesk", "B", 8)
             for w, lbl in zip(widths, labels):
                 self.cell(w, 6, lbl, border=0, align="C", fill=True)
             self.ln()
@@ -4106,7 +4115,7 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
 
         def tbl_row(self, widths: list, vals: list, aligns: list, alt: bool = False) -> None:
             self.set_fill_color(*(ALT if alt else WHITE))
-            self.set_font("Helvetica", "", 8)
+            self.set_font("SpaceGrotesk", "", 8)
             for w, v, a in zip(widths, vals, aligns):
                 self.cell(w, 5.5, str(v), border=0, align=a, fill=True)
             self.ln()
@@ -4123,7 +4132,7 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
             else:
                 self.set_fill_color(*WHITE)
                 self.set_text_color(*MID)
-            self.set_font("Helvetica", "", 7)
+            self.set_font("SpaceGrotesk", "", 7)
             self.cell(w, 5.5, str(val) if val else ".", border=0, align="C", fill=True)
             self.set_text_color(*DARK)
 
@@ -4152,7 +4161,7 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
             f"{pct:.1f}%",
         ], ["C","L","C","R","R","C"], alt=i % 2 == 0)
     pdf.set_fill_color(*ALT)
-    pdf.set_font("Helvetica", "B", 8)
+    pdf.set_font("SpaceGrotesk", "B", 8)
     for w, v, a in zip(W1, ["", "TOTAL", total_qty, f"CHF {_money(total_rev):,.2f}", "", "100%"], ["C","L","C","R","R","C"]):
         pdf.cell(w, 6, str(v), border="T", align=a, fill=True)
     pdf.ln()
@@ -4172,7 +4181,7 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
         pdf.chk()
         bg = ALT if i % 2 == 0 else WHITE
         pdf.set_fill_color(*bg)
-        pdf.set_font("Helvetica", "", 8)
+        pdf.set_font("SpaceGrotesk", "", 8)
         pdf.cell(nw2, 5.5, name[:int(nw2 / 2.1)], border=0, align="L", fill=True)
         row_total = 0
         for pname, _ in TIME_PERIODS:
@@ -4180,7 +4189,7 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
             row_total += val
             pdf.heat_cell(pw, val, max_pv)
         pdf.set_fill_color(*bg)
-        pdf.set_font("Helvetica", "B", 8)
+        pdf.set_font("SpaceGrotesk", "B", 8)
         pdf.cell(14, 5.5, str(row_total), border=0, align="C", fill=True)
         pdf.ln()
 
@@ -4198,7 +4207,7 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
         pdf.chk()
         bg = ALT if i % 2 == 0 else WHITE
         pdf.set_fill_color(*bg)
-        pdf.set_font("Helvetica", "", 8)
+        pdf.set_font("SpaceGrotesk", "", 8)
         pdf.cell(nw3, 5.5, name[:int(nw3 / 2.1)], border=0, align="L", fill=True)
         row_total = 0
         for d in range(7):
@@ -4206,7 +4215,7 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
             row_total += val
             pdf.heat_cell(dw, val, max_dv)
         pdf.set_fill_color(*bg)
-        pdf.set_font("Helvetica", "B", 8)
+        pdf.set_font("SpaceGrotesk", "B", 8)
         pdf.cell(14, 5.5, str(row_total), border=0, align="C", fill=True)
         pdf.ln()
 
