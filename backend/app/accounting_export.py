@@ -3957,3 +3957,292 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
     wb.save(buf)
     buf.seek(0)
     return buf.read()
+
+
+# ---------------------------------------------------------------------------
+# Leopold Product Report — PDF (branded, OrderMonkey)
+# ---------------------------------------------------------------------------
+
+_STATIC_DIR = __file__.replace("accounting_export.py", "static")
+_OMK_LOGO_H = _STATIC_DIR + "/omk_logo_h.png"
+
+
+def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
+    """5-section branded PDF: Overview, Time of Day, Day of Week, Modifiers, Combos."""
+    from fpdf import FPDF, XPos, YPos
+    from pathlib import Path as _Path
+
+    req.cookie = (req.cookie or "").strip()
+    orders, _events, errors = fetch_accounting_orders(req)
+    orders = _deduplicate_retry_orders(orders)
+
+    OMK_RED = (227, 6, 19)
+    WHITE   = (255, 255, 255)
+    ALT     = (247, 247, 247)
+    DARK    = (30, 30, 30)
+    MID     = (110, 110, 110)
+
+    TIME_PERIODS = [
+        ("Morning",   list(range(6, 11))),
+        ("Lunch",     list(range(11, 14))),
+        ("Afternoon", list(range(14, 17))),
+        ("Dinner",    list(range(17, 22))),
+        ("Night",     list(range(22, 24)) + list(range(0, 6))),
+    ]
+    DOW_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+    # Aggregate
+    p_qty: Counter = Counter()
+    p_rev: DefaultDict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    p_period: DefaultDict[str, Counter] = defaultdict(Counter)
+    p_dow: DefaultDict[str, Counter] = defaultdict(Counter)
+    p_mods: DefaultDict[str, Counter] = defaultdict(Counter)
+    p_appearances: Counter = Counter()
+    order_sets: List[frozenset] = []
+
+    for order in orders:
+        if str(order.get("OrderStatus") or "") in ("Failed", "Initialized"):
+            continue
+        hour, dow = -1, -1
+        try:
+            dt = datetime.fromisoformat(str(order.get("CreateDate") or "").replace("Z", "+00:00"))
+            hour, dow = dt.hour, dt.weekday()
+        except Exception:
+            pass
+        prods_in_order: set = set()
+        for product in (order.get("OrderProducts") or []):
+            name = _parse_product_name(product.get("Name"))
+            if not name:
+                continue
+            qty = max(1, int(_decimal(product.get("Quantity") or 1)))
+            unit = _decimal(product.get("UnitPrice") or 0)
+            p_qty[name] += qty
+            p_rev[name] += unit * _decimal(qty)
+            p_appearances[name] += 1
+            prods_in_order.add(name)
+            if hour >= 0:
+                for pname, hrs in TIME_PERIODS:
+                    if hour in hrs:
+                        p_period[name][pname] += qty
+                        break
+            if dow >= 0:
+                p_dow[name][dow] += qty
+            for mod in (product.get("OrderProductModifiers") or []):
+                mn = _parse_product_name(mod.get("Name"))
+                if mn:
+                    p_mods[name][mn] += max(1, int(_decimal(mod.get("Quantity") or 1)))
+        if len(prods_in_order) >= 2:
+            order_sets.append(frozenset(prods_in_order))
+
+    combos: Counter = Counter()
+    prod_order_cnt: Counter = Counter()
+    for ps in order_sets:
+        for p in ps:
+            prod_order_cnt[p] += 1
+        for a, b in _combinations(sorted(ps), 2):
+            combos[(a, b)] += 1
+
+    all_prods = [p for p, _ in p_qty.most_common()]
+    total_qty = sum(p_qty.values())
+    total_rev = sum(p_rev.values())
+
+    logo_path = _OMK_LOGO_H if _Path(_OMK_LOGO_H).exists() else ""
+
+    class OMKReport(FPDF):
+        _section: str = ""
+
+        def header(self) -> None:
+            self.set_fill_color(*OMK_RED)
+            self.rect(0, 0, 210, 20, style="F")
+            if logo_path:
+                try:
+                    self.image(logo_path, x=5, y=4, h=12)
+                except Exception:
+                    pass
+            self.set_xy(0, 5)
+            self.set_font("Helvetica", "", 9)
+            self.set_text_color(*WHITE)
+            self.cell(0, 5, "Leopold, Saas  —  Product Report", align="C")
+            if self._section:
+                self.set_xy(0, 11)
+                self.set_font("Helvetica", "B", 10)
+                self.cell(0, 6, self._section, align="C")
+            self.set_text_color(*DARK)
+            self.set_y(24)
+
+        def footer(self) -> None:
+            self.set_y(-13)
+            self.set_draw_color(*OMK_RED)
+            self.set_line_width(0.4)
+            self.line(12, self.get_y(), 198, self.get_y())
+            self.set_font("Helvetica", "", 8)
+            self.set_text_color(*MID)
+            period = ""
+            if req.startDate and req.endDate:
+                period = f"{req.startDate[:10]}  -  {req.endDate[:10]}    |    "
+            self.cell(0, 8, f"{period}OrderMonkey  *  Page {self.page_no()}", align="C")
+            self.set_text_color(*DARK)
+
+        def section_heading(self, title: str) -> None:
+            self._section = title
+            self.ln(2)
+            self.set_font("Helvetica", "B", 11)
+            self.set_text_color(*OMK_RED)
+            self.cell(0, 7, title, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            self.set_draw_color(*OMK_RED)
+            self.set_line_width(0.5)
+            self.line(12, self.get_y(), 198, self.get_y())
+            self.set_text_color(*DARK)
+            self.ln(3)
+
+        def tbl_header(self, widths: list, labels: list) -> None:
+            self.set_fill_color(*OMK_RED)
+            self.set_text_color(*WHITE)
+            self.set_font("Helvetica", "B", 8)
+            for w, lbl in zip(widths, labels):
+                self.cell(w, 6, lbl, border=0, align="C", fill=True)
+            self.ln()
+            self.set_text_color(*DARK)
+
+        def tbl_row(self, widths: list, vals: list, aligns: list, alt: bool = False) -> None:
+            self.set_fill_color(*(ALT if alt else WHITE))
+            self.set_font("Helvetica", "", 8)
+            for w, v, a in zip(widths, vals, aligns):
+                self.cell(w, 5.5, str(v), border=0, align=a, fill=True)
+            self.ln()
+
+        def heat_cell(self, w: float, val: int, max_val: int) -> None:
+            if max_val and val:
+                t = min(val / max_val, 1.0)
+                self.set_fill_color(
+                    int(255 - (255 - 227) * t),
+                    int(255 - (255 - 6) * t),
+                    int(255 - (255 - 19) * t),
+                )
+                self.set_text_color(*(WHITE if t > 0.55 else DARK))
+            else:
+                self.set_fill_color(*WHITE)
+                self.set_text_color(*MID)
+            self.set_font("Helvetica", "", 7)
+            self.cell(w, 5.5, str(val) if val else ".", border=0, align="C", fill=True)
+            self.set_text_color(*DARK)
+
+        def chk(self) -> None:
+            if self.get_y() > 265:
+                self.add_page()
+
+    pdf = OMKReport(orientation="P", unit="mm", format="A4")
+    pdf.set_margins(12, 12, 12)
+    pdf.set_auto_page_break(auto=True, margin=18)
+
+    # 1: Product Overview
+    pdf._section = "Product Overview"
+    pdf.add_page()
+    pdf.section_heading("Product Overview")
+    W1 = [7, 88, 15, 30, 28, 18]
+    pdf.tbl_header(W1, ["#", "Product", "Qty", "Revenue (CHF)", "Avg Price (CHF)", "Share"])
+    for i, name in enumerate(all_prods, 1):
+        pdf.chk()
+        avg = p_rev[name] / _decimal(p_qty[name]) if p_qty[name] else Decimal("0")
+        pct = p_qty[name] / total_qty * 100 if total_qty else 0
+        pdf.tbl_row(W1, [
+            i, name[:44], p_qty[name],
+            f"CHF {_money(p_rev[name]):,.2f}",
+            f"CHF {_money(avg):,.2f}",
+            f"{pct:.1f}%",
+        ], ["C","L","C","R","R","C"], alt=i % 2 == 0)
+    pdf.set_fill_color(*ALT)
+    pdf.set_font("Helvetica", "B", 8)
+    for w, v, a in zip(W1, ["", "TOTAL", total_qty, f"CHF {_money(total_rev):,.2f}", "", "100%"], ["C","L","C","R","R","C"]):
+        pdf.cell(w, 6, str(v), border="T", align=a, fill=True)
+    pdf.ln()
+
+    # 2: Sales by Time of Day
+    pdf._section = "Sales by Time of Day"
+    pdf.add_page()
+    pdf.section_heading("Sales by Time of Day")
+    pnames = [p[0] for p in TIME_PERIODS]
+    pw = 25
+    nw2 = 186 - pw * len(pnames) - 14
+    W2 = [nw2] + [pw] * len(pnames) + [14]
+    pdf.tbl_header(W2, ["Product"] + pnames + ["Total"])
+    all_pv = [p_period[n].get(pn, 0) for n in all_prods for pn, _ in TIME_PERIODS]
+    max_pv = max(all_pv) if all_pv else 1
+    for i, name in enumerate(all_prods):
+        pdf.chk()
+        bg = ALT if i % 2 == 0 else WHITE
+        pdf.set_fill_color(*bg)
+        pdf.set_font("Helvetica", "", 8)
+        pdf.cell(nw2, 5.5, name[:int(nw2 / 2.1)], border=0, align="L", fill=True)
+        row_total = 0
+        for pname, _ in TIME_PERIODS:
+            val = p_period[name].get(pname, 0)
+            row_total += val
+            pdf.heat_cell(pw, val, max_pv)
+        pdf.set_fill_color(*bg)
+        pdf.set_font("Helvetica", "B", 8)
+        pdf.cell(14, 5.5, str(row_total), border=0, align="C", fill=True)
+        pdf.ln()
+
+    # 3: Sales by Day of Week
+    pdf._section = "Sales by Day of Week"
+    pdf.add_page()
+    pdf.section_heading("Sales by Day of Week")
+    dw = 22
+    nw3 = 186 - dw * 7 - 14
+    W3 = [nw3] + [dw] * 7 + [14]
+    pdf.tbl_header(W3, ["Product"] + DOW_LABELS + ["Total"])
+    all_dv = [p_dow[n].get(d, 0) for n in all_prods for d in range(7)]
+    max_dv = max(all_dv) if all_dv else 1
+    for i, name in enumerate(all_prods):
+        pdf.chk()
+        bg = ALT if i % 2 == 0 else WHITE
+        pdf.set_fill_color(*bg)
+        pdf.set_font("Helvetica", "", 8)
+        pdf.cell(nw3, 5.5, name[:int(nw3 / 2.1)], border=0, align="L", fill=True)
+        row_total = 0
+        for d in range(7):
+            val = p_dow[name].get(d, 0)
+            row_total += val
+            pdf.heat_cell(dw, val, max_dv)
+        pdf.set_fill_color(*bg)
+        pdf.set_font("Helvetica", "B", 8)
+        pdf.cell(14, 5.5, str(row_total), border=0, align="C", fill=True)
+        pdf.ln()
+
+    # 4: Modifiers per Product
+    pdf._section = "Modifiers per Product"
+    pdf.add_page()
+    pdf.section_heading("Modifiers per Product")
+    W4 = [74, 68, 18, 26]
+    pdf.tbl_header(W4, ["Product", "Modifier", "Count", "% of Orders"])
+    ri = 0
+    for name in all_prods:
+        mods = p_mods.get(name, Counter())
+        if not mods:
+            continue
+        appearances = max(p_appearances.get(name, 1), 1)
+        for mn, count in mods.most_common():
+            pdf.chk()
+            pdf.tbl_row(W4, [
+                name[:37], mn[:34],
+                count, f"{count / appearances * 100:.1f}%",
+            ], ["L","L","C","C"], alt=ri % 2 == 0)
+            ri += 1
+
+    # 5: Product Combinations
+    pdf._section = "Product Combinations"
+    pdf.add_page()
+    pdf.section_heading("Top Product Combinations (ordered together)")
+    W5 = [67, 67, 20, 16, 16]
+    pdf.tbl_header(W5, ["Product A", "Product B", "Together", "% of A", "% of B"])
+    for i, ((p1, p2), count) in enumerate(combos.most_common(60), 1):
+        pdf.chk()
+        pct_a = count / prod_order_cnt[p1] * 100 if prod_order_cnt[p1] else 0
+        pct_b = count / prod_order_cnt[p2] * 100 if prod_order_cnt[p2] else 0
+        pdf.tbl_row(W5, [
+            p1[:33], p2[:33], count,
+            f"{pct_a:.0f}%", f"{pct_b:.0f}%",
+        ], ["L","L","C","C","C"], alt=i % 2 == 0)
+
+    return bytes(pdf.output())
