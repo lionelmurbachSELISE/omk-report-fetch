@@ -3685,7 +3685,7 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
     orders, _events, errors = fetch_accounting_orders(req)
     orders = _deduplicate_retry_orders(orders)
 
-    DOW_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    DOW_LABELS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
     # --- Aggregate ----------------------------------------------------------
     product_qty: Counter = Counter()
@@ -3812,13 +3812,13 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
     # === Sheet 1: Product Overview ==========================================
     wb = Workbook()
     ws1 = wb.active
-    ws1.title = "Product Overview"
+    ws1.title = "Produktübersicht"
     ws1.sheet_view.showGridLines = False
     ws1.sheet_properties.tabColor = NAVY
     ws1.freeze_panes = "A2"
     ws1.print_title_rows = "1:1"
 
-    hdrs1 = ["#", "Product", "Qty Sold", "Revenue (CHF)", "Avg Price (CHF)", "% of Qty"]
+    hdrs1 = ["#", "Produkt", "Menge", "Umsatz (CHF)", "Ø Preis (CHF)", "% Menge"]
     for col, h in enumerate(hdrs1, 1):
         _hdr(ws1, 1, col, h)
     ws1.row_dimensions[1].height = 24
@@ -3844,7 +3844,7 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
 
     tr1 = len(all_products) + 2
     ws1.cell(row=tr1, column=1).fill = hdr_fill
-    _cell(ws1, tr1, 2, "TOTAL", bold=True)
+    _cell(ws1, tr1, 2, "GESAMT", bold=True)
     _cell(ws1, tr1, 3, total_qty, bold=True, h_center=True)
     _cell(ws1, tr1, 4, _money(total_rev), bold=True, fmt="#,##0.00", h_center=True)
     _cell(ws1, tr1, 5, "", bold=True)
@@ -3865,13 +3865,13 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
         )
 
     # === Sheet 2: Sales by Hour (heatmap) ===================================
-    ws2 = wb.create_sheet("By Hour")
+    ws2 = wb.create_sheet("Stundenverteilung")
     ws2.sheet_view.showGridLines = False
     ws2.sheet_properties.tabColor = "2E75B6"
     ws2.freeze_panes = "B2"
     ws2.print_title_rows = "1:1"
 
-    _hdr(ws2, 1, 1, "Product")
+    _hdr(ws2, 1, 1, "Produkt")
     for h in range(24):
         _hdr(ws2, 1, h + 2, f"{h:02d}h")
     _hdr(ws2, 1, 26, "Total")
@@ -3902,7 +3902,7 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
         ws2.row_dimensions[i].height = 16
 
     tr2 = len(all_products) + 2
-    tc1 = ws2.cell(row=tr2, column=1, value="TOTAL")
+    tc1 = ws2.cell(row=tr2, column=1, value="GESAMT")
     tc1.font = bold_font
     tc1.border = bdr_thin
     grand2 = 0
@@ -3930,13 +3930,13 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
         )
 
     # === Sheet 3: Sales by Day (heatmap) ====================================
-    ws3 = wb.create_sheet("By Day")
+    ws3 = wb.create_sheet("Wochentag")
     ws3.sheet_view.showGridLines = False
     ws3.sheet_properties.tabColor = "2E75B6"
     ws3.freeze_panes = "B2"
     ws3.print_title_rows = "1:1"
 
-    _hdr(ws3, 1, 1, "Product")
+    _hdr(ws3, 1, 1, "Produkt")
     for d, label in enumerate(DOW_LABELS):
         _hdr(ws3, 1, d + 2, label)
     _hdr(ws3, 1, 9, "Total")
@@ -3967,7 +3967,7 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
         ws3.row_dimensions[i].height = 16
 
     tr3 = len(all_products) + 2
-    tc3 = ws3.cell(row=tr3, column=1, value="TOTAL")
+    tc3 = ws3.cell(row=tr3, column=1, value="GESAMT")
     tc3.font = bold_font
     tc3.border = bdr_thin
     for d in range(7):
@@ -3989,13 +3989,13 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
         )
 
     # === Sheet 4: Modifiers per Product =====================================
-    ws4 = wb.create_sheet("Modifiers")
+    ws4 = wb.create_sheet("Zusätze")
     ws4.sheet_view.showGridLines = False
     ws4.sheet_properties.tabColor = "7030A0"
     ws4.freeze_panes = "A2"
     ws4.print_title_rows = "1:1"
 
-    for col, h in enumerate(["Product", "Modifier", "Count", "% of Product Orders"], 1):
+    for col, h in enumerate(["Produkt", "Zusatz", "Anzahl", "% d. Produktbest."], 1):
         _hdr(ws4, 1, col, h)
     ws4.row_dimensions[1].height = 22
     ws4.column_dimensions["A"].width = 38
@@ -4037,13 +4037,13 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
         )
 
     # === Sheet 5: Product Combos ============================================
-    ws5 = wb.create_sheet("Combos")
+    ws5 = wb.create_sheet("Kombis")
     ws5.sheet_view.showGridLines = False
     ws5.sheet_properties.tabColor = "375623"
     ws5.freeze_panes = "A2"
     ws5.print_title_rows = "1:1"
 
-    for col, h in enumerate(["Product A", "Product B", "Together", "% of A Orders", "% of B Orders"], 1):
+    for col, h in enumerate(["Produkt A", "Produkt B", "Zusammen", "% von A", "% von B"], 1):
         _hdr(ws5, 1, col, h)
     ws5.row_dimensions[1].height = 22
     ws5.column_dimensions["A"].width = 38
@@ -4094,7 +4094,7 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
     # Rows 2-6: Red banner
     ws_cover.merge_cells("B2:L6")
     banner = ws_cover["B2"]
-    banner.value = "LEOPOLD, SAAS  |  Product Report"
+    banner.value = "LEOPOLD, SAAS  |  Produktbericht"
     banner.font = Font(name="Calibri", bold=True, color=WHITE, size=20)
     banner.alignment = Alignment(horizontal="center", vertical="center")
     for r in range(2, 7):
@@ -4176,25 +4176,25 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
                     bottom = kpi_mid_side if is_bottom else kpi_no_side,
                 )
 
-    _kpi_tile(8,  2,  "TOTAL ITEMS SOLD",  f"{total_qty:,}")
-    _kpi_tile(8,  6,  "TOTAL REVENUE",     f"CHF {_money(total_rev):,.2f}")
-    _kpi_tile(8,  10, "UNIQUE PRODUCTS",   str(len(all_products)))
+    _kpi_tile(8,  2,  "TOTAL VERKAUFT",  f"{total_qty:,}")
+    _kpi_tile(8,  6,  "GESAMTUMSATZ",     f"CHF {_money(total_rev):,.2f}")
+    _kpi_tile(8,  10, "PRODUKTE",   str(len(all_products)))
 
     # Spacer between KPI rows
     ws_cover.row_dimensions[13].height = 8
 
     top_p_disp = top_product[:30] + "..." if len(top_product) > 30 else top_product
-    _kpi_tile(14, 2,  "TOP PRODUCT",       top_p_disp)
-    _kpi_tile(14, 6,  "PEAK HOUR",         f"{peak_hour:02d}:00" if peak_hour >= 0 else "N/A")
-    _kpi_tile(14, 10, "BEST DAY",          DOW_LABELS[best_dow] if best_dow >= 0 else "N/A")
+    _kpi_tile(14, 2,  "TOP PRODUKT",       top_p_disp)
+    _kpi_tile(14, 6,  "PEAK STUNDE",         f"{peak_hour:02d}:00" if peak_hour >= 0 else "N/A")
+    _kpi_tile(14, 10, "BESTER TAG",          DOW_LABELS[best_dow] if best_dow >= 0 else "N/A")
 
     # Spacer
     ws_cover.row_dimensions[19].height = 14
 
-    # "TOP 15 PRODUCTS" section label
+    # "TOP 15 PRODUKTE" section label
     ws_cover.merge_cells("B20:L20")
     sc = ws_cover["B20"]
-    sc.value = "TOP 15 PRODUCTS"
+    sc.value = "TOP 15 PRODUKTE"
     sc.font = Font(name="Calibri", bold=True, size=11, color=RED)
     sc.alignment = Alignment(horizontal="left", vertical="center")
     for cx in range(2, 13):
@@ -4267,13 +4267,13 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
     BDRCLR  = (220, 220, 220)
 
     TIME_PERIODS = [
-        ("Morning",   list(range(6, 11))),
-        ("Lunch",     list(range(11, 14))),
-        ("Afternoon", list(range(14, 17))),
-        ("Dinner",    list(range(17, 22))),
-        ("Night",     list(range(22, 24)) + list(range(0, 6))),
+        ("Morgen",   list(range(6, 11))),
+        ("Mittag",     list(range(11, 14))),
+        ("Nachmittag", list(range(14, 17))),
+        ("Abend",    list(range(17, 22))),
+        ("Nacht",     list(range(22, 24)) + list(range(0, 6))),
     ]
-    DOW_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    DOW_LABELS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
     # --- Aggregate ----------------------------------------------------------
     p_qty:    Counter = Counter()
@@ -4354,7 +4354,7 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
             self._fnt("B", 13)
             self.set_text_color(*WHITE)
             self.set_xy(0, 5)
-            self.cell(210, 10, "Leopold, Saas  |  Product Report", align="C")
+            self.cell(210, 10, "Leopold, Saas  |  Produktbericht", align="C")
             self.set_text_color(*DARK)
 
         def footer(self):
@@ -4365,7 +4365,7 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
             self._fnt("", 8)
             self.set_text_color(*MID)
             self.set_xy(10, self.get_y() + 1)
-            self.cell(0, 5, f"Generated by OrderMonkey Tools  |  Page {self.page_no()}", align="C")
+            self.cell(0, 5, f"Erstellt mit OrderMonkey Tools  |  Seite {self.page_no()}", align="C")
             self.set_text_color(*DARK)
 
     pdf = PDF1()
@@ -4414,12 +4414,12 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
     # === KPI Tiles ==========================================================
     pdf.ln(2)
     kpis = [
-        ("TOTAL ITEMS SOLD",  f"{total_qty:,}"),
-        ("TOTAL REVENUE",     f"CHF {_money(total_rev):,.2f}"),
-        ("UNIQUE PRODUCTS",   str(len(all_products))),
-        ("BEST DAY",          DOW_LABELS[best_dow] if best_dow >= 0 else "N/A"),
-        ("BEST PERIOD",       best_period),
-        ("TOP PRODUCT",       (all_products[0][:18] + "..." if all_products and len(all_products[0]) > 18 else (all_products[0] if all_products else "N/A"))),
+        ("TOTAL VERKAUFT",  f"{total_qty:,}"),
+        ("GESAMTUMSATZ",     f"CHF {_money(total_rev):,.2f}"),
+        ("PRODUKTE",   str(len(all_products))),
+        ("BESTER TAG",          DOW_LABELS[best_dow] if best_dow >= 0 else "N/A"),
+        ("BESTE TAGESZEIT",       best_period),
+        ("TOP PRODUKT",       (all_products[0][:18] + "..." if all_products and len(all_products[0]) > 18 else (all_products[0] if all_products else "N/A"))),
     ]
     TW = 30  # tile width
     GAP = 2
@@ -4463,9 +4463,9 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
     pdf.set_y(tile_y + rows_of_kpis * (tile_h1 + tile_h2 + 3) + 4)
 
     # === Top 10 Products ====================================================
-    _section("Top 10 Products")
+    _section("Top 10 Produkte")
     W10 = [8, 100, 16, 24, 22, 20]
-    _tbl_row(W10, ["#", "Product", "Qty", "Revenue (CHF)", "Avg Price (CHF)", "% of Qty"],
+    _tbl_row(W10, ["#", "Produkt", "Menge", "Umsatz (CHF)", "Ø Preis (CHF)", "% Menge"],
              ["C","L","C","C","C","C"], is_header=True)
     for i, name in enumerate(all_products[:10], 1):
         avg = p_rev[name] / _decimal(p_qty[name]) if p_qty[name] else Decimal("0")
@@ -4480,12 +4480,12 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
     pdf.ln(4)
 
     # === Sales by Period ====================================================
-    _section("Sales by Period")
+    _section("Verkauf nach Tageszeit")
     period_names = [p for p, _ in TIME_PERIODS]
     period_sums  = [period_totals.get(p, 0) for p in period_names]
     grand_period = sum(period_sums) or 1
     WP = [38, 26, 26, 100]
-    _tbl_row(WP, ["Period", "Items Sold", "% of Total", "Top Product"],
+    _tbl_row(WP, ["Tageszeit", "Verkauft", "% Total", "Top Produkt"],
              ["L","C","C","L"], is_header=True)
     for i, (pname, _) in enumerate(TIME_PERIODS):
         sold = period_totals.get(pname, 0)
