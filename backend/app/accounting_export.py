@@ -3675,10 +3675,13 @@ def _parse_product_name(raw: Any) -> str:
 
 
 def build_leopold_product_report(req: RunRequest) -> bytes:
-    """5-sheet XLSX: product overview, sales by hour, sales by day,
-    modifiers per product, and product co-occurrence combos."""
-    req.cookie = (req.cookie or "").strip()
+    """6-sheet branded XLSX: Dashboard cover, Product Overview, By Hour, By Day, Modifiers, Combos."""
+    from openpyxl.chart import BarChart, Reference
+    from openpyxl.formatting.rule import DataBarRule
+    from openpyxl.styles import Border, Side
+    from pathlib import Path as _Path
 
+    req.cookie = (req.cookie or "").strip()
     orders, _events, errors = fetch_accounting_orders(req)
     orders = _deduplicate_retry_orders(orders)
 
@@ -3690,13 +3693,12 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
     product_hour: DefaultDict[str, Counter] = defaultdict(Counter)
     product_dow: DefaultDict[str, Counter] = defaultdict(Counter)
     modifier_by_product: DefaultDict[str, Counter] = defaultdict(Counter)
-    product_appearances: Counter = Counter()  # for modifier % denominator
+    product_appearances: Counter = Counter()
     order_product_sets: List[frozenset] = []
 
     for order in orders:
         if str(order.get("OrderStatus") or "") in ("Failed", "Initialized"):
             continue
-
         create_date = str(order.get("CreateDate") or "")
         hour = -1
         dow = -1
@@ -3706,9 +3708,7 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
             dow = dt.weekday()
         except Exception:
             pass
-
         products_in_order: set = set()
-
         for product in (order.get("OrderProducts") or []):
             name = _parse_product_name(product.get("Name"))
             if not name:
@@ -3717,17 +3717,14 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
             if qty < 1:
                 qty = 1
             unit = _decimal(product.get("UnitPrice") or 0)
-
             product_qty[name] += qty
             product_revenue[name] += unit * _decimal(qty)
             product_appearances[name] += 1
             products_in_order.add(name)
-
             if hour >= 0:
                 product_hour[name][hour] += qty
             if dow >= 0:
                 product_dow[name][dow] += qty
-
             for mod in (product.get("OrderProductModifiers") or []):
                 mod_name = _parse_product_name(mod.get("Name"))
                 if not mod_name:
@@ -3736,11 +3733,9 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
                 if mod_qty < 1:
                     mod_qty = 1
                 modifier_by_product[name][mod_name] += mod_qty
-
         if len(products_in_order) >= 2:
             order_product_sets.append(frozenset(products_in_order))
 
-    # Combo analysis
     combo_counter: Counter = Counter()
     product_order_count: Counter = Counter()
     for prod_set in order_product_sets:
@@ -3751,69 +3746,137 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
 
     all_products = [p for p, _ in product_qty.most_common()]
     total_qty = sum(product_qty.values())
+    total_rev = sum(product_revenue.values())
 
-    # --- Styles -------------------------------------------------------------
-    wb = Workbook()
+    hour_totals: Counter = Counter()
+    for n2 in all_products:
+        for h, qty in product_hour[n2].items():
+            hour_totals[h] += qty
+    peak_hour = hour_totals.most_common(1)[0][0] if hour_totals else -1
 
-    hdr_fill = PatternFill("solid", fgColor="1A3A6B")
-    hdr_font = Font(name="Arial", bold=True, color="FFFFFF", size=10)
-    data_font = Font(name="Arial", size=10)
-    bold_font = Font(name="Arial", bold=True, size=10)
-    alt_fill = PatternFill("solid", fgColor="EEF2F8")
-    center = Alignment(horizontal="center", vertical="center")
+    dow_totals: Counter = Counter()
+    for n2 in all_products:
+        for d, qty in product_dow[n2].items():
+            dow_totals[d] += qty
+    best_dow = dow_totals.most_common(1)[0][0] if dow_totals else -1
+
+    top_product = all_products[0] if all_products else "N/A"
+
+    # --- Palette & shared styles --------------------------------------------
+    RED    = "E30613"
+    NAVY   = "1A1A2E"
+    WHITE  = "FFFFFF"
+    LGRAY  = "F7F7F7"
+    LRED   = "FFF0F0"
+    BDRCLR = "DDDDDD"
+
+    hdr_fill  = PatternFill("solid", fgColor=RED)
+    hdr_font  = Font(name="Calibri", bold=True, color=WHITE, size=10)
+    data_font = Font(name="Calibri", size=10)
+    bold_font = Font(name="Calibri", bold=True, size=10)
+    alt_fill  = PatternFill("solid", fgColor=LRED)
+    sect_fill = PatternFill("solid", fgColor="FDECEA")
+    white_fill = PatternFill("solid", fgColor=WHITE)
+    center     = Alignment(horizontal="center", vertical="center")
+
+    s_thin = Side(style="thin",   color=BDRCLR)
+    s_med  = Side(style="medium", color="BBBBBB")
+    s_red  = Side(style="medium", color=RED)
+    bdr_thin = Border(left=s_thin, right=s_thin, top=s_thin, bottom=s_thin)
 
     def _hdr(ws, row: int, col: int, val: Any) -> None:
         c = ws.cell(row=row, column=col, value=val)
         c.fill = hdr_fill
         c.font = hdr_font
         c.alignment = center
+        c.border = bdr_thin
 
-    def _cell(ws, row: int, col: int, val: Any, *, bold=False, fmt=None, alt=False, h_center=False) -> None:
+    def _cell(ws, row: int, col: int, val: Any, *, bold=False, fmt=None,
+               alt=False, h_center=False, sect=False) -> None:
         c = ws.cell(row=row, column=col, value=val)
-        c.font = bold_font if bold else data_font
-        c.alignment = Alignment(horizontal="center" if h_center else "left", vertical="center")
+        if sect:
+            c.fill = sect_fill
+            c.font = Font(name="Calibri", bold=True, size=10, color=RED)
+            c.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+            c.border = Border(left=s_red, right=s_thin, top=s_thin, bottom=s_thin)
+        else:
+            c.font = bold_font if bold else data_font
+            c.alignment = Alignment(horizontal="center" if h_center else "left",
+                                    vertical="center")
+            if alt:
+                c.fill = alt_fill
+            c.border = bdr_thin
         if fmt:
             c.number_format = fmt
-        if alt:
-            c.fill = alt_fill
 
-    # ── Sheet 1: Product Overview ─────────────────────────────────────────
+    # === Sheet 1: Product Overview ==========================================
+    wb = Workbook()
     ws1 = wb.active
     ws1.title = "Product Overview"
-    for col, h in enumerate(["#", "Product", "Total Qty", "Revenue (CHF)", "Avg Price (CHF)", "% of Qty"], 1):
+    ws1.sheet_view.showGridLines = False
+    ws1.sheet_properties.tabColor = NAVY
+    ws1.freeze_panes = "A2"
+    ws1.print_title_rows = "1:1"
+
+    hdrs1 = ["#", "Product", "Qty Sold", "Revenue (CHF)", "Avg Price (CHF)", "% of Qty"]
+    for col, h in enumerate(hdrs1, 1):
         _hdr(ws1, 1, col, h)
-    ws1.row_dimensions[1].height = 20
+    ws1.row_dimensions[1].height = 24
     ws1.column_dimensions["A"].width = 5
-    ws1.column_dimensions["B"].width = 36
+    ws1.column_dimensions["B"].width = 40
     for ltr, w in zip("CDEF", [12, 16, 17, 12]):
         ws1.column_dimensions[ltr].width = w
 
+    medals = {1: "1", 2: "2", 3: "3"}
     for i, name in enumerate(all_products, 1):
         alt = i % 2 == 0
         r = i + 1
         _cell(ws1, r, 1, i, alt=alt, h_center=True)
         _cell(ws1, r, 2, name, alt=alt)
         _cell(ws1, r, 3, product_qty[name], alt=alt, h_center=True)
-        _cell(ws1, r, 4, _money(product_revenue[name]), fmt='#,##0.00', alt=alt, h_center=True)
-        avg = product_revenue[name] / _decimal(product_qty[name]) if product_qty[name] else Decimal("0")
-        _cell(ws1, r, 5, _money(avg), fmt='#,##0.00', alt=alt, h_center=True)
+        _cell(ws1, r, 4, _money(product_revenue[name]), fmt="#,##0.00", alt=alt, h_center=True)
+        avg = (product_revenue[name] / _decimal(product_qty[name])
+               if product_qty[name] else Decimal("0"))
+        _cell(ws1, r, 5, _money(avg), fmt="#,##0.00", alt=alt, h_center=True)
         pct = product_qty[name] / total_qty if total_qty else 0
-        _cell(ws1, r, 6, pct, fmt='0.0%', alt=alt, h_center=True)
+        _cell(ws1, r, 6, pct, fmt="0.0%", alt=alt, h_center=True)
+        ws1.row_dimensions[r].height = 18
 
-    tr = len(all_products) + 2
-    _cell(ws1, tr, 2, "TOTAL", bold=True)
-    _cell(ws1, tr, 3, total_qty, bold=True, h_center=True)
-    _cell(ws1, tr, 4, _money(sum(product_revenue.values())), bold=True, fmt='#,##0.00', h_center=True)
-    _cell(ws1, tr, 6, 1.0, bold=True, fmt='0.0%', h_center=True)
+    tr1 = len(all_products) + 2
+    ws1.cell(row=tr1, column=1).fill = hdr_fill
+    _cell(ws1, tr1, 2, "TOTAL", bold=True)
+    _cell(ws1, tr1, 3, total_qty, bold=True, h_center=True)
+    _cell(ws1, tr1, 4, _money(total_rev), bold=True, fmt="#,##0.00", h_center=True)
+    _cell(ws1, tr1, 5, "", bold=True)
+    _cell(ws1, tr1, 6, 1.0, bold=True, fmt="0.0%", h_center=True)
+    ws1.row_dimensions[tr1].height = 20
 
-    # ── Sheet 2: Sales by Hour (heatmap) ─────────────────────────────────
-    ws2 = wb.create_sheet("Sales by Hour")
+    if all_products:
+        last_data = len(all_products) + 1
+        ws1.conditional_formatting.add(
+            f"C2:C{last_data}",
+            DataBarRule(start_type="min", start_value=0,
+                        end_type="max", end_value=None, color=RED),
+        )
+        ws1.conditional_formatting.add(
+            f"D2:D{last_data}",
+            DataBarRule(start_type="min", start_value=0,
+                        end_type="max", end_value=None, color="A0A0A0"),
+        )
+
+    # === Sheet 2: Sales by Hour (heatmap) ===================================
+    ws2 = wb.create_sheet("By Hour")
+    ws2.sheet_view.showGridLines = False
+    ws2.sheet_properties.tabColor = "2E75B6"
+    ws2.freeze_panes = "B2"
+    ws2.print_title_rows = "1:1"
+
     _hdr(ws2, 1, 1, "Product")
     for h in range(24):
         _hdr(ws2, 1, h + 2, f"{h:02d}h")
     _hdr(ws2, 1, 26, "Total")
-    ws2.row_dimensions[1].height = 20
-    ws2.column_dimensions["A"].width = 36
+    ws2.row_dimensions[1].height = 22
+    ws2.column_dimensions["A"].width = 40
     for col in range(2, 27):
         ws2.column_dimensions[get_column_letter(col)].width = 6
 
@@ -3821,6 +3884,7 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
         alt = i % 2 == 0
         c = ws2.cell(row=i, column=1, value=name)
         c.font = data_font
+        c.border = bdr_thin
         if alt:
             c.fill = alt_fill
         row_total = 0
@@ -3830,49 +3894,64 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
             cell = ws2.cell(row=i, column=h + 2, value=qty or None)
             cell.font = data_font
             cell.alignment = center
-        ws2.cell(row=i, column=26, value=row_total).font = bold_font
-        ws2.cell(row=i, column=26).alignment = center
+            cell.border = bdr_thin
+        tc = ws2.cell(row=i, column=26, value=row_total)
+        tc.font = bold_font
+        tc.alignment = center
+        tc.border = bdr_thin
+        ws2.row_dimensions[i].height = 16
 
     tr2 = len(all_products) + 2
-    ws2.cell(row=tr2, column=1, value="TOTAL").font = bold_font
+    tc1 = ws2.cell(row=tr2, column=1, value="TOTAL")
+    tc1.font = bold_font
+    tc1.border = bdr_thin
     grand2 = 0
     for h in range(24):
-        s = sum(product_hour[name].get(h, 0) for name in all_products)
+        s = sum(product_hour[nm].get(h, 0) for nm in all_products)
         grand2 += s
-        c = ws2.cell(row=tr2, column=h + 2, value=s or None)
-        c.font = bold_font
-        c.alignment = center
-    ws2.cell(row=tr2, column=26, value=grand2).font = bold_font
-    ws2.cell(row=tr2, column=26).alignment = center
+        c2 = ws2.cell(row=tr2, column=h + 2, value=s or None)
+        c2.font = bold_font
+        c2.alignment = center
+        c2.border = bdr_thin
+    tg = ws2.cell(row=tr2, column=26, value=grand2)
+    tg.font = bold_font
+    tg.alignment = center
+    tg.border = bdr_thin
 
     if all_products:
-        last_r = len(all_products) + 1
+        last_r2 = len(all_products) + 1
         ws2.conditional_formatting.add(
-            f"B2:{get_column_letter(25)}{last_r}",
+            f"B2:{get_column_letter(25)}{last_r2}",
             ColorScaleRule(
-                start_type="min", start_color="FFFFFF",
-                mid_type="percentile", mid_value=50, mid_color="A8C4E0",
-                end_type="max", end_color="1A3A6B",
+                start_type="min",   start_color=WHITE,
+                mid_type="percentile", mid_value=50, mid_color="FFCDD2",
+                end_type="max",     end_color=RED,
             ),
         )
 
-    # ── Sheet 3: Sales by Day of Week (heatmap) ───────────────────────────
-    ws3 = wb.create_sheet("Sales by Day")
+    # === Sheet 3: Sales by Day (heatmap) ====================================
+    ws3 = wb.create_sheet("By Day")
+    ws3.sheet_view.showGridLines = False
+    ws3.sheet_properties.tabColor = "2E75B6"
+    ws3.freeze_panes = "B2"
+    ws3.print_title_rows = "1:1"
+
     _hdr(ws3, 1, 1, "Product")
     for d, label in enumerate(DOW_LABELS):
         _hdr(ws3, 1, d + 2, label)
     _hdr(ws3, 1, 9, "Total")
-    ws3.row_dimensions[1].height = 20
-    ws3.column_dimensions["A"].width = 36
+    ws3.row_dimensions[1].height = 22
+    ws3.column_dimensions["A"].width = 40
     for col in range(2, 10):
         ws3.column_dimensions[get_column_letter(col)].width = 9
 
     for i, name in enumerate(all_products, 2):
         alt = i % 2 == 0
-        c = ws3.cell(row=i, column=1, value=name)
-        c.font = data_font
+        c3 = ws3.cell(row=i, column=1, value=name)
+        c3.font = data_font
+        c3.border = bdr_thin
         if alt:
-            c.fill = alt_fill
+            c3.fill = alt_fill
         row_total = 0
         for d in range(7):
             qty = product_dow[name].get(d, 0)
@@ -3880,35 +3959,47 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
             cell = ws3.cell(row=i, column=d + 2, value=qty or None)
             cell.font = data_font
             cell.alignment = center
-        ws3.cell(row=i, column=9, value=row_total).font = bold_font
-        ws3.cell(row=i, column=9).alignment = center
+            cell.border = bdr_thin
+        rc = ws3.cell(row=i, column=9, value=row_total)
+        rc.font = bold_font
+        rc.alignment = center
+        rc.border = bdr_thin
+        ws3.row_dimensions[i].height = 16
 
     tr3 = len(all_products) + 2
-    ws3.cell(row=tr3, column=1, value="TOTAL").font = bold_font
+    tc3 = ws3.cell(row=tr3, column=1, value="TOTAL")
+    tc3.font = bold_font
+    tc3.border = bdr_thin
     for d in range(7):
-        s = sum(product_dow[name].get(d, 0) for name in all_products)
-        c = ws3.cell(row=tr3, column=d + 2, value=s or None)
-        c.font = bold_font
-        c.alignment = center
+        s3 = sum(product_dow[nm].get(d, 0) for nm in all_products)
+        c3t = ws3.cell(row=tr3, column=d + 2, value=s3 or None)
+        c3t.font = bold_font
+        c3t.alignment = center
+        c3t.border = bdr_thin
 
     if all_products:
         last_r3 = len(all_products) + 1
         ws3.conditional_formatting.add(
             f"B2:H{last_r3}",
             ColorScaleRule(
-                start_type="min", start_color="FFFFFF",
-                mid_type="percentile", mid_value=50, mid_color="A8C4E0",
-                end_type="max", end_color="1A3A6B",
+                start_type="min",   start_color=WHITE,
+                mid_type="percentile", mid_value=50, mid_color="FFCDD2",
+                end_type="max",     end_color=RED,
             ),
         )
 
-    # ── Sheet 4: Modifiers per Product ────────────────────────────────────
+    # === Sheet 4: Modifiers per Product =====================================
     ws4 = wb.create_sheet("Modifiers")
+    ws4.sheet_view.showGridLines = False
+    ws4.sheet_properties.tabColor = "7030A0"
+    ws4.freeze_panes = "A2"
+    ws4.print_title_rows = "1:1"
+
     for col, h in enumerate(["Product", "Modifier", "Count", "% of Product Orders"], 1):
         _hdr(ws4, 1, col, h)
-    ws4.row_dimensions[1].height = 20
-    ws4.column_dimensions["A"].width = 36
-    ws4.column_dimensions["B"].width = 36
+    ws4.row_dimensions[1].height = 22
+    ws4.column_dimensions["A"].width = 38
+    ws4.column_dimensions["B"].width = 38
     ws4.column_dimensions["C"].width = 10
     ws4.column_dimensions["D"].width = 22
 
@@ -3917,23 +4008,47 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
         mods = modifier_by_product.get(name, Counter())
         if not mods:
             continue
+        ws4.merge_cells(start_row=row4, end_row=row4, start_column=1, end_column=4)
+        sh = ws4.cell(row=row4, column=1, value=name)
+        sh.fill = sect_fill
+        sh.font = Font(name="Calibri", bold=True, size=10, color=RED)
+        sh.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        sh.border = Border(left=s_red, right=s_thin, top=s_thin, bottom=s_thin)
+        ws4.row_dimensions[row4].height = 20
+        for c_idx in range(2, 5):
+            ws4.cell(row=row4, column=c_idx).fill = sect_fill
+            ws4.cell(row=row4, column=c_idx).border = bdr_thin
+        row4 += 1
         appearances = max(product_appearances.get(name, 1), 1)
         for mod_name, count in mods.most_common():
             alt = row4 % 2 == 0
-            _cell(ws4, row4, 1, name, alt=alt)
+            _cell(ws4, row4, 1, "", alt=alt)
             _cell(ws4, row4, 2, mod_name, alt=alt)
             _cell(ws4, row4, 3, count, alt=alt, h_center=True)
-            _cell(ws4, row4, 4, count / appearances, fmt='0.0%', alt=alt, h_center=True)
+            _cell(ws4, row4, 4, count / appearances, fmt="0.0%", alt=alt, h_center=True)
+            ws4.row_dimensions[row4].height = 16
             row4 += 1
 
-    # ── Sheet 5: Product Combos ───────────────────────────────────────────
-    ws5 = wb.create_sheet("Product Combos")
-    for col, h in enumerate(["Product A", "Product B", "Orders Together", "% of A's Orders", "% of B's Orders"], 1):
+    if row4 > 2:
+        ws4.conditional_formatting.add(
+            f"C2:C{row4 - 1}",
+            DataBarRule(start_type="min", start_value=0,
+                        end_type="max", end_value=None, color=RED),
+        )
+
+    # === Sheet 5: Product Combos ============================================
+    ws5 = wb.create_sheet("Combos")
+    ws5.sheet_view.showGridLines = False
+    ws5.sheet_properties.tabColor = "375623"
+    ws5.freeze_panes = "A2"
+    ws5.print_title_rows = "1:1"
+
+    for col, h in enumerate(["Product A", "Product B", "Together", "% of A Orders", "% of B Orders"], 1):
         _hdr(ws5, 1, col, h)
-    ws5.row_dimensions[1].height = 20
-    ws5.column_dimensions["A"].width = 36
-    ws5.column_dimensions["B"].width = 36
-    ws5.column_dimensions["C"].width = 16
+    ws5.row_dimensions[1].height = 22
+    ws5.column_dimensions["A"].width = 38
+    ws5.column_dimensions["B"].width = 38
+    ws5.column_dimensions["C"].width = 12
     ws5.column_dimensions["D"].width = 16
     ws5.column_dimensions["E"].width = 16
 
@@ -3944,8 +4059,174 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
         _cell(ws5, i, 3, count, alt=alt, h_center=True)
         pct_a = count / product_order_count[p1] if product_order_count[p1] else 0
         pct_b = count / product_order_count[p2] if product_order_count[p2] else 0
-        _cell(ws5, i, 4, pct_a, fmt='0.0%', alt=alt, h_center=True)
-        _cell(ws5, i, 5, pct_b, fmt='0.0%', alt=alt, h_center=True)
+        _cell(ws5, i, 4, pct_a, fmt="0.0%", alt=alt, h_center=True)
+        _cell(ws5, i, 5, pct_b, fmt="0.0%", alt=alt, h_center=True)
+        ws5.row_dimensions[i].height = 16
+
+    n_combos = min(100, len(combo_counter))
+    if n_combos > 0:
+        ws5.conditional_formatting.add(
+            f"C2:C{n_combos + 1}",
+            DataBarRule(start_type="min", start_value=0,
+                        end_type="max", end_value=None, color=RED),
+        )
+
+    # === Dashboard (Cover) — inserted at position 0 ========================
+    ws_cover = wb.create_sheet("Dashboard", 0)
+    ws_cover.sheet_view.showGridLines = False
+    ws_cover.sheet_properties.tabColor = RED
+
+    # Column widths: A=margin, B-D=tile, E=gap, F-H=tile, I=gap, J-L=tile, M=margin
+    ws_cover.column_dimensions["A"].width = 2
+    for ltr in ["B", "C", "D"]:
+        ws_cover.column_dimensions[ltr].width = 10
+    ws_cover.column_dimensions["E"].width = 2
+    for ltr in ["F", "G", "H"]:
+        ws_cover.column_dimensions[ltr].width = 10
+    ws_cover.column_dimensions["I"].width = 2
+    for ltr in ["J", "K", "L"]:
+        ws_cover.column_dimensions[ltr].width = 10
+    ws_cover.column_dimensions["M"].width = 2
+
+    # Row 1: top margin
+    ws_cover.row_dimensions[1].height = 6
+
+    # Rows 2-6: Red banner
+    ws_cover.merge_cells("B2:L6")
+    banner = ws_cover["B2"]
+    banner.value = "LEOPOLD, SAAS  |  Product Report"
+    banner.font = Font(name="Calibri", bold=True, color=WHITE, size=20)
+    banner.alignment = Alignment(horizontal="center", vertical="center")
+    for r in range(2, 7):
+        ws_cover.row_dimensions[r].height = 20
+        for c in range(2, 13):
+            ws_cover.cell(row=r, column=c).fill = hdr_fill
+
+    # Try to add horizontal logo to cover
+    logo_h_path = str(_Path(_STATIC_DIR) / "omk_logo_h.png")
+    if _Path(logo_h_path).exists():
+        try:
+            from openpyxl.drawing.image import Image as _XLImg
+            from PIL import Image as _PILImg
+            _orig = _PILImg.open(logo_h_path)
+            _ow, _oh = _orig.size
+            _th = 54
+            _tw = int(_ow * _th / _oh)
+            _resized = _orig.resize((_tw, _th), _PILImg.LANCZOS)
+            _logo_tmp = str(_Path(_STATIC_DIR) / "_cover_logo_tmp.png")
+            _resized.save(_logo_tmp)
+            _xl_img = _XLImg(_logo_tmp)
+            _xl_img.width = _tw
+            _xl_img.height = _th
+            # Place logo in banner (top-left of B2)
+            ws_cover.add_image(_xl_img, "B2")
+        except Exception:
+            pass
+
+    # Row 7: spacer
+    ws_cover.row_dimensions[7].height = 10
+
+    # KPI tiles: row 8 = label, rows 9-12 = value (4 rows tall)
+    kpi_lbl_font = Font(name="Calibri", bold=True, size=9,  color="999999")
+    kpi_val_font = Font(name="Calibri", bold=True, size=22, color=RED)
+
+    kpi_top_side = Side(style="thick",  color=RED)
+    kpi_mid_side = Side(style="thin",   color="E0E0E0")
+    kpi_no_side  = Side(style=None)
+
+    def _kpi_tile(row_start: int, col_start: int, label: str, value: str) -> None:
+        # label row
+        ws_cover.merge_cells(
+            start_row=row_start, end_row=row_start,
+            start_column=col_start, end_column=col_start + 2
+        )
+        lc = ws_cover.cell(row=row_start, column=col_start, value=label)
+        lc.font = kpi_lbl_font
+        lc.fill = white_fill
+        lc.alignment = Alignment(horizontal="center", vertical="bottom")
+        lc.border = Border(left=kpi_mid_side, right=kpi_mid_side,
+                           top=kpi_top_side, bottom=kpi_mid_side)
+        for cx in range(col_start + 1, col_start + 3):
+            xc = ws_cover.cell(row=row_start, column=cx)
+            xc.fill = white_fill
+            xc.border = Border(top=kpi_top_side, bottom=kpi_mid_side)
+        ws_cover.row_dimensions[row_start].height = 20
+
+        # value rows
+        ws_cover.merge_cells(
+            start_row=row_start + 1, end_row=row_start + 4,
+            start_column=col_start, end_column=col_start + 2
+        )
+        vc = ws_cover.cell(row=row_start + 1, column=col_start, value=value)
+        vc.font = kpi_val_font
+        vc.fill = white_fill
+        vc.alignment = Alignment(horizontal="center", vertical="center")
+        for rx in range(row_start + 1, row_start + 5):
+            ws_cover.row_dimensions[rx].height = 18
+            for cx in range(col_start, col_start + 3):
+                cell = ws_cover.cell(row=rx, column=cx)
+                cell.fill = white_fill
+                is_left   = cx == col_start
+                is_right  = cx == col_start + 2
+                is_bottom = rx == row_start + 4
+                cell.border = Border(
+                    left   = kpi_mid_side if is_left   else kpi_no_side,
+                    right  = kpi_mid_side if is_right  else kpi_no_side,
+                    top    = kpi_no_side,
+                    bottom = kpi_mid_side if is_bottom else kpi_no_side,
+                )
+
+    _kpi_tile(8,  2,  "TOTAL ITEMS SOLD",  f"{total_qty:,}")
+    _kpi_tile(8,  6,  "TOTAL REVENUE",     f"CHF {_money(total_rev):,.2f}")
+    _kpi_tile(8,  10, "UNIQUE PRODUCTS",   str(len(all_products)))
+
+    # Spacer between KPI rows
+    ws_cover.row_dimensions[13].height = 8
+
+    top_p_disp = top_product[:30] + "..." if len(top_product) > 30 else top_product
+    _kpi_tile(14, 2,  "TOP PRODUCT",       top_p_disp)
+    _kpi_tile(14, 6,  "PEAK HOUR",         f"{peak_hour:02d}:00" if peak_hour >= 0 else "N/A")
+    _kpi_tile(14, 10, "BEST DAY",          DOW_LABELS[best_dow] if best_dow >= 0 else "N/A")
+
+    # Spacer
+    ws_cover.row_dimensions[19].height = 14
+
+    # "TOP 15 PRODUCTS" section label
+    ws_cover.merge_cells("B20:L20")
+    sc = ws_cover["B20"]
+    sc.value = "TOP 15 PRODUCTS"
+    sc.font = Font(name="Calibri", bold=True, size=11, color=RED)
+    sc.alignment = Alignment(horizontal="left", vertical="center")
+    for cx in range(2, 13):
+        ws_cover.cell(row=20, column=cx).border = Border(bottom=kpi_mid_side)
+    ws_cover.row_dimensions[20].height = 24
+
+    # BarChart (references ws1 Product Overview, cols B & C)
+    n_top = min(15, len(all_products))
+    if n_top > 0:
+        chart = BarChart()
+        chart.type    = "bar"
+        chart.style   = 10
+        chart.title   = None
+        chart.legend  = None
+        chart.roundedCorners = False
+        chart.x_axis.delete = False
+        chart.y_axis.delete = False
+        chart.height  = 20
+        chart.width   = 26
+
+        cats = Reference(ws1, min_col=2, min_row=2, max_row=n_top + 1)
+        vals = Reference(ws1, min_col=3, min_row=1, max_row=n_top + 1)
+        chart.add_data(vals, titles_from_data=True)
+        chart.set_categories(cats)
+
+        try:
+            chart.series[0].graphicalProperties.solidFill = RED
+            chart.series[0].graphicalProperties.line.solidFill = "C00000"
+        except Exception:
+            pass
+
+        ws_cover.add_chart(chart, "B21")
 
     # Errors sheet
     if errors:
@@ -3959,6 +4240,7 @@ def build_leopold_product_report(req: RunRequest) -> bytes:
     return buf.read()
 
 
+
 # ---------------------------------------------------------------------------
 # Leopold Product Report — PDF (branded, OrderMonkey)
 # ---------------------------------------------------------------------------
@@ -3969,7 +4251,7 @@ _SPACE_GROTESK = _STATIC_DIR + "/fonts/SpaceGrotesk.ttf"
 
 
 def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
-    """5-section branded PDF: Overview, Time of Day, Day of Week, Modifiers, Combos."""
+    """1-page branded PDF summary: KPIs, Top 10, Sales by Period."""
     from fpdf import FPDF, XPos, YPos
     from pathlib import Path as _Path
 
@@ -3979,9 +4261,10 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
 
     OMK_RED = (227, 6, 19)
     WHITE   = (255, 255, 255)
-    ALT     = (247, 247, 247)
     DARK    = (30, 30, 30)
-    MID     = (110, 110, 110)
+    MID     = (120, 120, 120)
+    LGRAY   = (248, 248, 248)
+    BDRCLR  = (220, 220, 220)
 
     TIME_PERIODS = [
         ("Morning",   list(range(6, 11))),
@@ -3992,266 +4275,229 @@ def build_leopold_product_report_pdf(req: RunRequest) -> bytes:
     ]
     DOW_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
-    # Aggregate
-    p_qty: Counter = Counter()
-    p_rev: DefaultDict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    # --- Aggregate ----------------------------------------------------------
+    p_qty:    Counter = Counter()
+    p_rev:    DefaultDict[str, Decimal] = defaultdict(lambda: Decimal("0"))
     p_period: DefaultDict[str, Counter] = defaultdict(Counter)
-    p_dow: DefaultDict[str, Counter] = defaultdict(Counter)
-    p_mods: DefaultDict[str, Counter] = defaultdict(Counter)
-    p_appearances: Counter = Counter()
-    order_sets: List[frozenset] = []
+    p_dow:    DefaultDict[str, Counter] = defaultdict(Counter)
 
     for order in orders:
         if str(order.get("OrderStatus") or "") in ("Failed", "Initialized"):
             continue
-        hour, dow = -1, -1
+        create_date = str(order.get("CreateDate") or "")
+        hour = -1
+        dow  = -1
         try:
-            dt = datetime.fromisoformat(str(order.get("CreateDate") or "").replace("Z", "+00:00"))
-            hour, dow = dt.hour, dt.weekday()
+            dt   = datetime.fromisoformat(create_date.replace("Z", "+00:00"))
+            hour = dt.hour
+            dow  = dt.weekday()
         except Exception:
             pass
-        prods_in_order: set = set()
         for product in (order.get("OrderProducts") or []):
             name = _parse_product_name(product.get("Name"))
             if not name:
                 continue
-            qty = max(1, int(_decimal(product.get("Quantity") or 1)))
+            qty  = int(_decimal(product.get("Quantity") or 1))
+            if qty < 1:
+                qty = 1
             unit = _decimal(product.get("UnitPrice") or 0)
-            p_qty[name] += qty
-            p_rev[name] += unit * _decimal(qty)
-            p_appearances[name] += 1
-            prods_in_order.add(name)
+            p_qty[name]  += qty
+            p_rev[name]  += unit * _decimal(qty)
             if hour >= 0:
-                for pname, hrs in TIME_PERIODS:
-                    if hour in hrs:
-                        p_period[name][pname] += qty
+                for pname, hours in TIME_PERIODS:
+                    if hour in hours:
+                        p_period[pname][name] += qty
                         break
             if dow >= 0:
                 p_dow[name][dow] += qty
-            for mod in (product.get("OrderProductModifiers") or []):
-                mn = _parse_product_name(mod.get("Name"))
-                if mn:
-                    p_mods[name][mn] += max(1, int(_decimal(mod.get("Quantity") or 1)))
-        if len(prods_in_order) >= 2:
-            order_sets.append(frozenset(prods_in_order))
 
-    combos: Counter = Counter()
-    prod_order_cnt: Counter = Counter()
-    for ps in order_sets:
-        for p in ps:
-            prod_order_cnt[p] += 1
-        for a, b in _combinations(sorted(ps), 2):
-            combos[(a, b)] += 1
+    all_products = [n for n, _ in p_qty.most_common()]
+    total_qty    = sum(p_qty.values())
+    total_rev    = sum(p_rev.values())
 
-    all_prods = [p for p, _ in p_qty.most_common()]
-    total_qty = sum(p_qty.values())
-    total_rev = sum(p_rev.values())
+    # Peak stats
+    hour_totals: Counter = Counter()
+    for n2 in all_products:
+        for d, qty in p_dow[n2].items():
+            hour_totals[d] += qty
+    best_dow = hour_totals.most_common(1)[0][0] if hour_totals else -1
 
-    logo_path = _OMK_LOGO_H if _Path(_OMK_LOGO_H).exists() else ""
-    sg_font = _SPACE_GROTESK if _Path(_SPACE_GROTESK).exists() else ""
+    period_totals = {pname: sum(cntr.values()) for pname, cntr in p_period.items()}
+    best_period   = max(period_totals, key=period_totals.get) if period_totals else "N/A"
 
-    class OMKReport(FPDF):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            if sg_font:
-                self.add_font("SpaceGrotesk", "", sg_font)
-                self.add_font("SpaceGrotesk", "B", sg_font)
-            self._sg = bool(sg_font)
+    # --- PDF ----------------------------------------------------------------
+    sg_font = str(_Path(_STATIC_DIR) / "fonts" / "SpaceGrotesk.ttf")
+    logo_h  = str(_Path(_STATIC_DIR) / "omk_logo_h.png")
 
-        _section: str = ""
+    class PDF1(FPDF):
+        def __init__(self):
+            super().__init__(orientation="P", unit="mm", format="A4")
+            if _Path(sg_font).exists():
+                self.add_font("SG", "",  sg_font)
+                self.add_font("SG", "B", sg_font)
+            self._sg = _Path(sg_font).exists()
 
-        def header(self) -> None:
+        def _fnt(self, style="", size=10):
+            self.set_font("SG" if self._sg else "Helvetica", style, size)
+
+        def header(self):
+            # Red banner
             self.set_fill_color(*OMK_RED)
             self.rect(0, 0, 210, 20, style="F")
-            if logo_path:
+            # Logo
+            if _Path(logo_h).exists():
                 try:
-                    self.image(logo_path, x=5, y=4, h=12)
+                    self.image(logo_h, x=8, y=4, h=12)
                 except Exception:
                     pass
-            self.set_xy(0, 5)
-            self.set_font("SpaceGrotesk", "", 9)
+            # Title
+            self._fnt("B", 13)
             self.set_text_color(*WHITE)
-            self.cell(0, 5, "Leopold, Saas  —  Product Report", align="C")
-            if self._section:
-                self.set_xy(0, 11)
-                self.set_font("SpaceGrotesk", "B", 10)
-                self.cell(0, 6, self._section, align="C")
+            self.set_xy(0, 5)
+            self.cell(210, 10, "Leopold, Saas  |  Product Report", align="C")
             self.set_text_color(*DARK)
-            self.set_y(24)
 
-        def footer(self) -> None:
-            self.set_y(-13)
+        def footer(self):
+            self.set_y(-12)
             self.set_draw_color(*OMK_RED)
             self.set_line_width(0.4)
-            self.line(12, self.get_y(), 198, self.get_y())
-            self.set_font("SpaceGrotesk", "", 8)
+            self.line(10, self.get_y(), 200, self.get_y())
+            self._fnt("", 8)
             self.set_text_color(*MID)
-            period = ""
-            if req.startDate and req.endDate:
-                period = f"{req.startDate[:10]}  -  {req.endDate[:10]}    |    "
-            self.cell(0, 8, f"{period}OrderMonkey  *  Page {self.page_no()}", align="C")
+            self.set_xy(10, self.get_y() + 1)
+            self.cell(0, 5, f"Generated by OrderMonkey Tools  |  Page {self.page_no()}", align="C")
             self.set_text_color(*DARK)
 
-        def section_heading(self, title: str) -> None:
-            self._section = title
-            self.ln(2)
-            self.set_font("SpaceGrotesk", "B", 11)
-            self.set_text_color(*OMK_RED)
-            self.cell(0, 7, title, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-            self.set_draw_color(*OMK_RED)
-            self.set_line_width(0.5)
-            self.line(12, self.get_y(), 198, self.get_y())
-            self.set_text_color(*DARK)
-            self.ln(3)
-
-        def tbl_header(self, widths: list, labels: list) -> None:
-            self.set_fill_color(*OMK_RED)
-            self.set_text_color(*WHITE)
-            self.set_font("SpaceGrotesk", "B", 8)
-            for w, lbl in zip(widths, labels):
-                self.cell(w, 6, lbl, border=0, align="C", fill=True)
-            self.ln()
-            self.set_text_color(*DARK)
-
-        def tbl_row(self, widths: list, vals: list, aligns: list, alt: bool = False) -> None:
-            self.set_fill_color(*(ALT if alt else WHITE))
-            self.set_font("SpaceGrotesk", "", 8)
-            for w, v, a in zip(widths, vals, aligns):
-                self.cell(w, 5.5, str(v), border=0, align=a, fill=True)
-            self.ln()
-
-        def heat_cell(self, w: float, val: int, max_val: int) -> None:
-            if max_val and val:
-                t = min(val / max_val, 1.0)
-                self.set_fill_color(
-                    int(255 - (255 - 227) * t),
-                    int(255 - (255 - 6) * t),
-                    int(255 - (255 - 19) * t),
-                )
-                self.set_text_color(*(WHITE if t > 0.55 else DARK))
-            else:
-                self.set_fill_color(*WHITE)
-                self.set_text_color(*MID)
-            self.set_font("SpaceGrotesk", "", 7)
-            self.cell(w, 5.5, str(val) if val else ".", border=0, align="C", fill=True)
-            self.set_text_color(*DARK)
-
-        def chk(self) -> None:
-            if self.get_y() > 265:
-                self.add_page()
-
-    pdf = OMKReport(orientation="P", unit="mm", format="A4")
-    pdf.set_margins(12, 12, 12)
-    pdf.set_auto_page_break(auto=True, margin=18)
-
-    # 1: Product Overview
-    pdf._section = "Product Overview"
+    pdf = PDF1()
+    pdf.set_margins(10, 24, 10)
+    pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
-    pdf.section_heading("Product Overview")
-    W1 = [7, 88, 15, 30, 28, 18]
-    pdf.tbl_header(W1, ["#", "Product", "Qty", "Revenue (CHF)", "Avg Price (CHF)", "Share"])
-    for i, name in enumerate(all_prods, 1):
-        pdf.chk()
+
+    # Helpers
+    def _section(title: str):
+        pdf._fnt("B", 10)
+        pdf.set_text_color(*OMK_RED)
+        pdf.set_fill_color(*OMK_RED)
+        pdf.set_draw_color(*OMK_RED)
+        pdf.set_line_width(0.3)
+        pdf.cell(0, 6, title, ln=True)
+        pdf.set_draw_color(*BDRCLR)
+        pdf.set_line_width(0.2)
+        pdf.line(10, pdf.get_y(), 200, pdf.get_y())
+        pdf.ln(2)
+        pdf.set_text_color(*DARK)
+
+    def _tbl_row(cols_w, vals, aligns, is_header=False, alt=False):
+        if is_header:
+            pdf.set_fill_color(*OMK_RED)
+            pdf._fnt("B", 8)
+            pdf.set_text_color(*WHITE)
+        elif alt:
+            pdf.set_fill_color(*LGRAY)
+            pdf._fnt("", 8)
+            pdf.set_text_color(*DARK)
+        else:
+            pdf.set_fill_color(*WHITE)
+            pdf._fnt("", 8)
+            pdf.set_text_color(*DARK)
+        pdf.set_draw_color(*BDRCLR)
+        pdf.set_line_width(0.2)
+        x0 = pdf.get_x()
+        y0 = pdf.get_y()
+        H  = 6.5 if not is_header else 7
+        for w, v, a in zip(cols_w, vals, aligns):
+            align_map = {"L": "L", "C": "C", "R": "R"}
+            pdf.cell(w, H, str(v), border=1, fill=True, align=align_map.get(a, "L"))
+        pdf.ln(H)
+        pdf.set_text_color(*DARK)
+
+    # === KPI Tiles ==========================================================
+    pdf.ln(2)
+    kpis = [
+        ("TOTAL ITEMS SOLD",  f"{total_qty:,}"),
+        ("TOTAL REVENUE",     f"CHF {_money(total_rev):,.2f}"),
+        ("UNIQUE PRODUCTS",   str(len(all_products))),
+        ("BEST DAY",          DOW_LABELS[best_dow] if best_dow >= 0 else "N/A"),
+        ("BEST PERIOD",       best_period),
+        ("TOP PRODUCT",       (all_products[0][:18] + "..." if all_products and len(all_products[0]) > 18 else (all_products[0] if all_products else "N/A"))),
+    ]
+    TW = 30  # tile width
+    GAP = 2
+    tile_x = 10
+    tile_y = pdf.get_y()
+    per_row = 3
+    tile_h1 = 7   # label height
+    tile_h2 = 11  # value height
+
+    for idx, (lbl, val) in enumerate(kpis):
+        col = idx % per_row
+        row = idx // per_row
+        x = tile_x + col * (TW + GAP)
+        y = tile_y + row * (tile_h1 + tile_h2 + 3)
+
+        # label bar
+        pdf.set_fill_color(245, 245, 245)
+        pdf.set_draw_color(*BDRCLR)
+        pdf.set_line_width(0.3)
+        pdf.set_xy(x, y)
+        pdf._fnt("B", 7)
+        pdf.set_text_color(*MID)
+        pdf.cell(TW, tile_h1, lbl, border=1, fill=True, align="C")
+
+        # top-accent line
+        pdf.set_draw_color(*OMK_RED)
+        pdf.set_line_width(0.8)
+        pdf.line(x, y, x + TW, y)
+        pdf.set_draw_color(*BDRCLR)
+        pdf.set_line_width(0.2)
+
+        # value
+        pdf.set_xy(x, y + tile_h1)
+        pdf.set_fill_color(*WHITE)
+        pdf._fnt("B", 14)
+        pdf.set_text_color(*OMK_RED)
+        pdf.cell(TW, tile_h2, val, border=1, fill=True, align="C")
+
+    pdf.set_text_color(*DARK)
+    rows_of_kpis = (len(kpis) + per_row - 1) // per_row
+    pdf.set_y(tile_y + rows_of_kpis * (tile_h1 + tile_h2 + 3) + 4)
+
+    # === Top 10 Products ====================================================
+    _section("Top 10 Products")
+    W10 = [8, 100, 16, 24, 22, 20]
+    _tbl_row(W10, ["#", "Product", "Qty", "Revenue (CHF)", "Avg Price (CHF)", "% of Qty"],
+             ["C","L","C","C","C","C"], is_header=True)
+    for i, name in enumerate(all_products[:10], 1):
         avg = p_rev[name] / _decimal(p_qty[name]) if p_qty[name] else Decimal("0")
-        pct = p_qty[name] / total_qty * 100 if total_qty else 0
-        pdf.tbl_row(W1, [
-            i, name[:44], p_qty[name],
-            f"CHF {_money(p_rev[name]):,.2f}",
-            f"CHF {_money(avg):,.2f}",
-            f"{pct:.1f}%",
-        ], ["C","L","C","R","R","C"], alt=i % 2 == 0)
-    pdf.set_fill_color(*ALT)
-    pdf.set_font("SpaceGrotesk", "B", 8)
-    for w, v, a in zip(W1, ["", "TOTAL", total_qty, f"CHF {_money(total_rev):,.2f}", "", "100%"], ["C","L","C","R","R","C"]):
-        pdf.cell(w, 6, str(v), border="T", align=a, fill=True)
-    pdf.ln()
+        pct = p_qty[name] / total_qty if total_qty else 0
+        _tbl_row(W10,
+                 [i, name[:42], p_qty[name],
+                  f"{_money(p_rev[name]):,.2f}",
+                  f"{_money(avg):,.2f}",
+                  f"{pct:.1%}"],
+                 ["C","L","C","C","C","C"],
+                 alt=(i % 2 == 0))
+    pdf.ln(4)
 
-    # 2: Sales by Time of Day
-    pdf._section = "Sales by Time of Day"
-    pdf.add_page()
-    pdf.section_heading("Sales by Time of Day")
-    pnames = [p[0] for p in TIME_PERIODS]
-    pw = 25
-    nw2 = 186 - pw * len(pnames) - 14
-    W2 = [nw2] + [pw] * len(pnames) + [14]
-    pdf.tbl_header(W2, ["Product"] + pnames + ["Total"])
-    all_pv = [p_period[n].get(pn, 0) for n in all_prods for pn, _ in TIME_PERIODS]
-    max_pv = max(all_pv) if all_pv else 1
-    for i, name in enumerate(all_prods):
-        pdf.chk()
-        bg = ALT if i % 2 == 0 else WHITE
-        pdf.set_fill_color(*bg)
-        pdf.set_font("SpaceGrotesk", "", 8)
-        pdf.cell(nw2, 5.5, name[:int(nw2 / 2.1)], border=0, align="L", fill=True)
-        row_total = 0
-        for pname, _ in TIME_PERIODS:
-            val = p_period[name].get(pname, 0)
-            row_total += val
-            pdf.heat_cell(pw, val, max_pv)
-        pdf.set_fill_color(*bg)
-        pdf.set_font("SpaceGrotesk", "B", 8)
-        pdf.cell(14, 5.5, str(row_total), border=0, align="C", fill=True)
-        pdf.ln()
-
-    # 3: Sales by Day of Week
-    pdf._section = "Sales by Day of Week"
-    pdf.add_page()
-    pdf.section_heading("Sales by Day of Week")
-    dw = 22
-    nw3 = 186 - dw * 7 - 14
-    W3 = [nw3] + [dw] * 7 + [14]
-    pdf.tbl_header(W3, ["Product"] + DOW_LABELS + ["Total"])
-    all_dv = [p_dow[n].get(d, 0) for n in all_prods for d in range(7)]
-    max_dv = max(all_dv) if all_dv else 1
-    for i, name in enumerate(all_prods):
-        pdf.chk()
-        bg = ALT if i % 2 == 0 else WHITE
-        pdf.set_fill_color(*bg)
-        pdf.set_font("SpaceGrotesk", "", 8)
-        pdf.cell(nw3, 5.5, name[:int(nw3 / 2.1)], border=0, align="L", fill=True)
-        row_total = 0
-        for d in range(7):
-            val = p_dow[name].get(d, 0)
-            row_total += val
-            pdf.heat_cell(dw, val, max_dv)
-        pdf.set_fill_color(*bg)
-        pdf.set_font("SpaceGrotesk", "B", 8)
-        pdf.cell(14, 5.5, str(row_total), border=0, align="C", fill=True)
-        pdf.ln()
-
-    # 4: Modifiers per Product
-    pdf._section = "Modifiers per Product"
-    pdf.add_page()
-    pdf.section_heading("Modifiers per Product")
-    W4 = [74, 68, 18, 26]
-    pdf.tbl_header(W4, ["Product", "Modifier", "Count", "% of Orders"])
-    ri = 0
-    for name in all_prods:
-        mods = p_mods.get(name, Counter())
-        if not mods:
-            continue
-        appearances = max(p_appearances.get(name, 1), 1)
-        for mn, count in mods.most_common():
-            pdf.chk()
-            pdf.tbl_row(W4, [
-                name[:37], mn[:34],
-                count, f"{count / appearances * 100:.1f}%",
-            ], ["L","L","C","C"], alt=ri % 2 == 0)
-            ri += 1
-
-    # 5: Product Combinations
-    pdf._section = "Product Combinations"
-    pdf.add_page()
-    pdf.section_heading("Top Product Combinations (ordered together)")
-    W5 = [67, 67, 20, 16, 16]
-    pdf.tbl_header(W5, ["Product A", "Product B", "Together", "% of A", "% of B"])
-    for i, ((p1, p2), count) in enumerate(combos.most_common(60), 1):
-        pdf.chk()
-        pct_a = count / prod_order_cnt[p1] * 100 if prod_order_cnt[p1] else 0
-        pct_b = count / prod_order_cnt[p2] * 100 if prod_order_cnt[p2] else 0
-        pdf.tbl_row(W5, [
-            p1[:33], p2[:33], count,
-            f"{pct_a:.0f}%", f"{pct_b:.0f}%",
-        ], ["L","L","C","C","C"], alt=i % 2 == 0)
+    # === Sales by Period ====================================================
+    _section("Sales by Period")
+    period_names = [p for p, _ in TIME_PERIODS]
+    period_sums  = [period_totals.get(p, 0) for p in period_names]
+    grand_period = sum(period_sums) or 1
+    WP = [38, 26, 26, 100]
+    _tbl_row(WP, ["Period", "Items Sold", "% of Total", "Top Product"],
+             ["L","C","C","L"], is_header=True)
+    for i, (pname, _) in enumerate(TIME_PERIODS):
+        sold = period_totals.get(pname, 0)
+        pct  = sold / grand_period
+        # top product in this period
+        top_in_period = ""
+        if pname in p_period:
+            top_in_period_list = p_period[pname].most_common(1)
+            top_in_period = top_in_period_list[0][0][:38] if top_in_period_list else ""
+        _tbl_row(WP,
+                 [pname, sold, f"{pct:.1%}", top_in_period],
+                 ["L","C","C","L"], alt=(i % 2 == 0))
 
     return bytes(pdf.output())
+
